@@ -204,23 +204,28 @@ func startSession(ctx context.Context, session ssh.Channel, cmd *exec.Cmd, term 
 		}, nil
 	}
 
-	out, stdout, err := os.Pipe()
+	cred := cmd.SysProcAttr.Credential
+	out, stdout, err := loginPipe(cred)
 	if err != nil {
 		return nil, err
 	}
 	defer stdout.Close()
-	diag, stderr, err := os.Pipe()
+	diag, stderr, err := loginPipe(cred)
 	if err != nil {
 		out.Close()
 		return nil, err
 	}
 	defer stderr.Close()
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	input, err := cmd.StdinPipe()
-	if err == nil {
-		err = cmd.Start()
-	}
+	stdin, input, err := loginPipe(cred)
 	if err != nil {
+		out.Close()
+		diag.Close()
+		return nil, err
+	}
+	defer stdin.Close()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	if err := cmd.Start(); err != nil {
+		input.Close()
 		out.Close()
 		diag.Close()
 		return nil, err
@@ -234,6 +239,7 @@ func startSession(ctx context.Context, session ssh.Channel, cmd *exec.Cmd, term 
 		go func() { delivered <- relayPipeOutput(out, session, exited) }()
 		go func() { delivered <- relayPipeOutput(diag, session.Stderr(), exited) }()
 		err := waitSession(ctx, cmd, nil)
+		input.Close() // Wake a blocked input relay when the direct command exits.
 		// Wake reads if a descendant still owns a writer. Both deadlines precede the drain signal.
 		deadline := time.Now().Add(cmd.WaitDelay)
 		for _, f := range []*os.File{out, diag} {
@@ -245,6 +251,20 @@ func startSession(ctx context.Context, session ssh.Channel, cmd *exec.Cmd, term 
 		close(exited)
 		return errors.Join(err, <-delivered, <-delivered)
 	}, nil
+}
+
+// Linux checks the pipe inode's owner when a child reopens it via /proc/self/fd.
+func loginPipe(cred *syscall.Credential) (*os.File, *os.File, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.Chown(int(cred.Uid), int(cred.Gid)); err != nil {
+		r.Close()
+		w.Close()
+		return nil, nil, fmt.Errorf("assign SSH session pipe: %w", err)
+	}
+	return r, w, nil
 }
 
 func relayPipeOutput(pipe *os.File, dst io.Writer, exited <-chan struct{}) error {
