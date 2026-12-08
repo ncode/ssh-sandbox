@@ -59,6 +59,32 @@ func TestServeConfigDiagnostics(t *testing.T) {
 	})
 }
 
+func TestInformationalCommandsWithoutConfig(t *testing.T) {
+	home := t.TempDir()
+	broken := filepath.Join(home, "broken.yaml")
+	if err := os.WriteFile(broken, []byte("microvm: [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"help", "serve"}, "--boot-timeout"},
+		{[]string{"completion", "zsh"}, "#compdef"},
+	} {
+		for _, config := range [][]string{nil, {"--config", broken}} {
+			args := []string{"-test.run=^TestServeCLIHelper$", "--"}
+			args = append(args, config...)
+			command := exec.Command(os.Args[0], append(args, tc.args...)...)
+			command.Env = append(os.Environ(), "SSHVM_TEST_CLI=1", "HOME="+home)
+			output, err := command.CombinedOutput()
+			if err != nil || !bytes.Contains(output, []byte(tc.want)) {
+				t.Errorf("%v: expected %q, got %q (%v)", command.Args[2:], tc.want, output, err)
+			}
+		}
+	}
+}
+
 func TestServeAdmissionFlags(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(config, []byte("microvm: {}\n"), 0600); err != nil {

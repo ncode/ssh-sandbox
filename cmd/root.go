@@ -35,10 +35,9 @@ var cfgFile string
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
-	Use:               "ssh-container-on-demand",
-	Short:             "Start an isolated SSH environment on demand",
-	SilenceErrors:     true,
-	PersistentPreRunE: func(_ *cobra.Command, _ []string) error { return initConfig() },
+	Use:           "ssh-container-on-demand",
+	Short:         "Start an isolated SSH environment on demand",
+	SilenceErrors: true,
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.

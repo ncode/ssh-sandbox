@@ -41,9 +41,10 @@ func init() {
 	var maxConnections int
 	var bootTimeout time.Duration
 	serve := &cobra.Command{
-		Use:   "serve",
-		Short: "Start a Linux microVM per SSH connection",
-		Args:  cobra.NoArgs,
+		Use:     "serve",
+		Short:   "Start a Linux microVM per SSH connection",
+		Args:    cobra.NoArgs,
+		PreRunE: func(_ *cobra.Command, _ []string) error { return initConfig() },
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if err := microvm.ValidateAdmission(maxConnections, bootTimeout); err != nil {
 				return err
@@ -117,10 +118,9 @@ func init() {
 	serve.Flags().DurationVar(&bootTimeout, "boot-timeout", 30*time.Second, "time to wait for guest SSH")
 	rootCmd.AddCommand(serve)
 	worker := &cobra.Command{
-		Use:               microvm.WorkerCommand + " CPUS MEMORY_MIB DISK_SIZE_MIB ROOT_INODES",
-		Hidden:            true,
-		Args:              cobra.ExactArgs(4),
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error { return nil }, // The parent owns configuration.
+		Use:    microvm.WorkerCommand + " CPUS MEMORY_MIB DISK_SIZE_MIB ROOT_INODES",
+		Hidden: true,
+		Args:   cobra.ExactArgs(4),
 		RunE: func(_ *cobra.Command, args []string) error {
 			cpus, err := strconv.ParseUint(args[0], 10, 64)
 			if err != nil {
