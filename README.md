@@ -153,6 +153,8 @@ make test-vm VM_KERNEL=/path/to/kernel VM_IMAGE=docker.io/library/alpine:3.22
 
 The ordinary `go test ./...` and `go test -race ./...` suites use a worker substitute.
 
+Pull requests and pushes to `master` run on standard GitHub-hosted runners. CI runs vet and race tests on Linux x86-64, Linux ARM64, and Apple silicon. It checks both Linux release packages, validates OpenSpec, and verifies the signed macOS binary and its virtualization entitlement. A separate Linux x86-64 job boots the packaged service with KVM, exercises SSH in both storage modes, and checks memory admission under live cgroup limits. The workflow pins the hypervisor, guest kernel, and Alpine image. [GitHub's Apple silicon runners do not support nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners), so the native macOS guest boot remains a separate release check.
+
 ### Release verification
 
 Before publishing a release, run `make release-check` for the candidate revision on both an Apple silicon Mac and a Linux KVM host. Set `VM_KERNEL` to a compatible local kernel, `VM_KERNEL_SHA256` to its expected checksum recorded with the fixture, and `VM_IMAGE` to a matching Alpine image reference pinned by digest. The target copies the kernel into a private temporary directory, verifies that copy against the supplied digest, builds the release executable for the native host, and boots the verified copy in both storage modes. The target requires explicit passes for kernel preflight, both storage modes, and writable-root isolation on two independent SSH connections in each mode. A test filter that omits a required case fails verification. Require both native runs to pass before publishing.
