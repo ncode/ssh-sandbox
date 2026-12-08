@@ -217,6 +217,13 @@ func prepareGuest(account guestconfig.Account, serial *os.File) error {
 	if err := unix.Mount("tmpfs", dev, "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "size=1m,mode=0755"); err != nil {
 		return err
 	}
+	shm := filepath.Join(dev, "shm")
+	if err := os.Mkdir(shm, 0755); err != nil {
+		return err
+	}
+	if err := unix.Mount("tmpfs", shm, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=64m,mode=1777"); err != nil {
+		return fmt.Errorf("mount guest /dev/shm: %w", err)
+	}
 	// The SSH server and its chrooted sessions need to see the same PTYs.
 	pts := filepath.Join(dev, "pts")
 	if err := os.Mkdir(pts, 0755); err != nil {

@@ -935,6 +935,12 @@ func checkWritableRootIsolation(t *testing.T, a, b *ssh.Client) {
 		}
 	}
 	home := "cd /home/shell && test \"$(id -u)\" = 1000 && "
+	shm := "/dev/shm/" + marker
+	check(a, "stat -c '%a %u %g' /dev/shm; stat -f -c %T /dev/shm", "1777 0 0\ntmpfs\n")
+	check(a, "set -- $(stat -f -c '%S %b' /dev/shm); test \"$(($1 * $2))\" -eq 67108864", "")
+	check(a, "printf shared > "+shm, "")
+	check(b, "test ! -e "+shm, "")
+	check(a, "cat "+shm+" && rm "+shm, "shared")
 	read := home + "cat " + marker
 	check(a, home+"printf first > "+marker, "")
 	check(a, read, "first")
