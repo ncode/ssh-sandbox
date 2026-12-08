@@ -134,6 +134,7 @@ func cachePath() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Keep the original cache path so upgrades reuse the trusted SSH host key.
 	dir = filepath.Join(dir, "ssh-container-on-demand")
 	return dir, os.MkdirAll(dir, 0700)
 }

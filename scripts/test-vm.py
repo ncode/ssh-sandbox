@@ -9,7 +9,9 @@ def main():
     package = subprocess.check_output(["go", "list", "-f", "{{.ImportPath}}", target],
                                       text=True).strip()
     required = {"TestPackagedKernelPreflight", "TestRealGuestSessions",
-                "TestRealGuestSessions/ext4", "TestRealGuestSessions/ram"}
+                "TestRealGuestSessions/ext4", "TestRealGuestSessions/ram",
+                "TestRealGuestSessions/ext4/writable-root-isolation",
+                "TestRealGuestSessions/ram/writable-root-isolation"}
     command = ["go", "test", "-json", "-count=1", "-run",
                "^(TestRealGuestSessions|TestPackagedKernelPreflight)$", target]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as test:

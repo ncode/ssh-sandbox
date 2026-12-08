@@ -59,6 +59,32 @@ func TestServeConfigDiagnostics(t *testing.T) {
 	})
 }
 
+func TestInformationalCommandsWithoutConfig(t *testing.T) {
+	home := t.TempDir()
+	broken := filepath.Join(home, "broken.yaml")
+	if err := os.WriteFile(broken, []byte("microvm: [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"help", "serve"}, "--boot-timeout"},
+		{[]string{"completion", "zsh"}, "#compdef"},
+	} {
+		for _, config := range [][]string{nil, {"--config", broken}} {
+			args := []string{"-test.run=^TestServeCLIHelper$", "--"}
+			args = append(args, config...)
+			command := exec.Command(os.Args[0], append(args, tc.args...)...)
+			command.Env = append(os.Environ(), "SSHVM_TEST_CLI=1", "HOME="+home)
+			output, err := command.CombinedOutput()
+			if err != nil || !bytes.Contains(output, []byte(tc.want)) {
+				t.Errorf("%v: expected %q, got %q (%v)", command.Args[2:], tc.want, output, err)
+			}
+		}
+	}
+}
+
 func TestServeAdmissionFlags(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(config, []byte("microvm: {}\n"), 0600); err != nil {
@@ -98,10 +124,10 @@ func TestServeCLIHelper(t *testing.T) {
 }
 
 func TestDefaultConfigDiagnostics(t *testing.T) {
-	for _, scenario := range []string{"absent", "priority", "malformed", "unreadable first", "unsearchable home", "inaccessible symlink target", "symlink loop", "supported symlink", "directory candidate", "explicit bypass", "explicit fifo", "discovered fifo", "unsupported extension"} {
+	for _, scenario := range []string{"absent", "priority", "legacy only", "new before legacy", "malformed", "unreadable first", "unsearchable home", "inaccessible symlink target", "symlink loop", "supported symlink", "directory candidate", "explicit bypass", "explicit fifo", "discovered fifo", "unsupported extension"} {
 		t.Run(scenario, func(t *testing.T) {
 			home := t.TempDir()
-			base := filepath.Join(home, ".ssh-container-on-demand")
+			base := filepath.Join(home, ".ssh-sandbox")
 			first, second := base+".json", base+".yaml"
 			write := func(path, content string) {
 				t.Helper()
@@ -129,7 +155,7 @@ func TestDefaultConfigDiagnostics(t *testing.T) {
 			const yamlConfig = "microvm:\n  kernel:\n    path: selected-yaml-kernel\n"
 			args := []string{"serve"}
 			var want, cause string
-			if scenario != "absent" {
+			if scenario != "absent" && scenario != "legacy only" {
 				write(second, yamlConfig)
 			}
 			switch scenario {
@@ -138,6 +164,12 @@ func TestDefaultConfigDiagnostics(t *testing.T) {
 			case "priority":
 				write(first, jsonConfig)
 				want, cause = "selected-json-kernel", "microvm.kernel.path"
+			case "legacy only":
+				write(filepath.Join(home, ".ssh-container-on-demand.json"), jsonConfig)
+				want, cause = "selected-json-kernel", "microvm.kernel.path"
+			case "new before legacy":
+				write(filepath.Join(home, ".ssh-container-on-demand.json"), jsonConfig)
+				want, cause = "selected-yaml-kernel", "microvm.kernel.path"
 			case "malformed":
 				write(first, "{")
 				want, cause = first, "unexpected end"

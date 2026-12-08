@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 )
 
 func provisionGuestAccount(dir string, account guestconfig.Account) error {

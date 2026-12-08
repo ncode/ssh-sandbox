@@ -80,6 +80,24 @@ func TestRealGuestSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			client := svc.connect(t)
+			t.Run("descriptor-paths", func(t *testing.T) {
+				session, err := client.NewSession()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close()
+				session.Stdin = strings.NewReader("input\n")
+				var output, diagnostic bytes.Buffer
+				session.Stdout, session.Stderr = &output, &diagnostic
+				err = session.Run(`set -e
+printf 'file\n' > descriptor-test
+exec 3<descriptor-test
+cat /dev/fd/3 > /dev/stdout
+cat /dev/stdin > /dev/stderr`)
+				if err != nil || output.String() != "file\n" || diagnostic.String() != "input\n" {
+					t.Fatalf("descriptor paths: stdout %q, stderr %q, error %v", &output, &diagnostic, err)
+				}
+			})
 			t.Run("exit-signal", func(t *testing.T) { checkExitSignal(t, client) })
 			checkRealGuest(t, client)
 			checkTerminalDrain(t, client)

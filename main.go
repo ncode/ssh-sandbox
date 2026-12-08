@@ -15,7 +15,7 @@ limitations under the License.
 */
 package main
 
-import "github.com/ncode/ssh-container-on-demand/cmd"
+import "github.com/ncode/ssh-sandbox/cmd"
 
 func main() {
 	cmd.Execute()

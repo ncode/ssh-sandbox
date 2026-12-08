@@ -14,7 +14,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -28,13 +28,9 @@ func PrepareInitramfs(ctx context.Context, keyPath string, account guestconfig.A
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	contents, err := readPublicKeyFile(keyPath)
+	authorizedKey, err := readPublicKeyFile(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("microvm.ssh_public_key: %w", err)
-	}
-	key, _, options, rest, err := ssh.ParseAuthorizedKey(contents)
-	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("microvm.ssh_public_key must contain one OpenSSH public key without options")
 	}
 	if len(bootstrap) == 0 {
 		return nil, errors.New("guest bootstrap is not embedded; build the service with make")
@@ -58,7 +54,7 @@ func PrepareInitramfs(ctx context.Context, keyPath string, account guestconfig.A
 	}
 	var archive bytes.Buffer
 	appendCPIO(&archive, "init", 0100755, bootstrap)
-	appendCPIO(&archive, "authorized_key", 0100400, ssh.MarshalAuthorizedKey(key))
+	appendCPIO(&archive, "authorized_key", 0100400, authorizedKey)
 	appendCPIO(&archive, "host_key", 0100400, hostKey)
 	appendCPIO(&archive, "guest_account", 0100400, accountData)
 	appendCPIO(&archive, "TRAILER!!!", 0, nil)
@@ -86,7 +82,20 @@ func readPublicKeyFile(path string) ([]byte, error) {
 	if len(b) > limit {
 		return nil, errors.New("public key exceeds 64 KiB")
 	}
-	return b, err
+	if err != nil {
+		return nil, err
+	}
+	record := bytes.TrimSpace(b)
+	// ParseAuthorizedKey searches for a usable line in an authorized_keys file.
+	// This configuration selects exactly one key, so reject embedded line breaks.
+	if bytes.ContainsAny(record, "\r\n") {
+		return nil, errors.New("expected a single OpenSSH public-key record")
+	}
+	key, _, options, _, err := ssh.ParseAuthorizedKey(record)
+	if err != nil || len(options) != 0 {
+		return nil, errors.New("expected an OpenSSH public key without options")
+	}
+	return ssh.MarshalAuthorizedKey(key), nil
 }
 
 // Open the read-only handle and unlink the empty file before writing private bytes.

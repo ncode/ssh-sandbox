@@ -1,6 +1,8 @@
-# SSH Container on Demand
+# SSH Sandbox
 
-Get a fresh Linux shell over SSH. Each admitted TCP connection boots a disposable microVM from an OCI image. Apple silicon Macs use Virtualization.framework. Linux hosts use Cloud Hypervisor with KVM. Disconnecting discards the guest and its writes. The guest includes its own SSH server.
+A disposable Linux microVM for every SSH connection.
+
+Connect over SSH to get a fresh Linux shell backed by an OCI image. Apple silicon Macs use Virtualization.framework. Linux hosts use Cloud Hypervisor with KVM. Disconnecting discards the guest and its writes. The guest includes its own SSH server.
 
 ## Quick start on macOS
 
@@ -14,7 +16,7 @@ cp config.example.yaml config.yaml
 `make` builds and embeds the Linux guest bootstrap, then signs the macOS binary with the virtualization entitlement. Edit [the example config](config.example.yaml) you copied to `config.yaml`:
 
 - `microvm.image`: a Linux ARM64 OCI image with `/bin/sh`. The example uses Alpine. The image supplies the filesystem, not the Linux kernel; its entrypoint and command are not run.
-- `microvm.ssh_public_key`: the path to one OpenSSH public key file. If you need a key, run `ssh-keygen -t ed25519`.
+- `microvm.ssh_public_key`: the path to a file containing one OpenSSH public key. An inline key comment and surrounding blank lines are allowed. Options and additional records are rejected. If you need a key, run `ssh-keygen -t ed25519`.
 - `microvm.kernel.path`: the path to an uncompressed ARM64 Linux `Image`. The kernel needs built-in initramfs, virtio PCI, block, console and vsock, devtmpfs, tmpfs, procfs, sysfs and Unix PTY support. The unprivileged shell readiness check uses Linux PID namespaces. Foreground job cleanup uses guest kernel support for pidfds (Linux 5.3 or later). The default disk-backed root also needs built-in ext4.
 
 The [Firecracker CI kernel](https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261125-454a9e84e707-0/aarch64/vmlinux-6.18.62) was tested on Apple silicon. It's a demonstration artifact, not a production kernel or an automatic download.
@@ -22,7 +24,7 @@ The [Firecracker CI kernel](https://s3.amazonaws.com/spec.ccfc.min/firecracker-c
 Start the service:
 
 ```sh
-./ssh-container-on-demand --config config.yaml serve
+./ssh-sandbox --config config.yaml serve
 ```
 
 In another terminal, connect with the matching private key. Verify the SSH host key against the fingerprint printed by `serve` before trusting it.
@@ -76,6 +78,15 @@ sequenceDiagram
 - **Private to each VM:** The guest unpacks the archive into a writable root filesystem and restores file ownership and ordinary permissions from the image before login. Regular files and image directories retain their modification times, except where guest setup changes them. System files owned by root stay root-owned, and the login user can write to their home directory. There is no guest NIC or host directory mount. The chroot includes read-only `/proc` and `/sys`, hides other users' processes with `hidepid=2`, and makes SSH terminals available under `/dev/pts`.
 - **Deleted on disconnect, shutdown, or loss of the serving process:** The worker and its VM are torn down, and the private disk file is removed. The host cache remains. SSH multiplexing reuses one TCP connection, so multiplexed sessions share one VM.
 
+### Reclaim space from retired images
+
+The service keeps one completed root filesystem archive per resolved image digest. The 1 GiB limit applies to each archive. Image updates can therefore grow the cache over time.
+
+1. Locate the cache for the account running the service. On macOS it is `$HOME/Library/Caches/ssh-container-on-demand`. On Linux it is `${XDG_CACHE_HOME:-$HOME/.cache}/ssh-container-on-demand`. Use the home and environment of the service account.
+2. Record the platform image digests used by current deployments and any versions you intend to roll back to. The startup log prints the resolved digest when preparing or reusing an image. A tag can move, and a multi-platform index digest can differ from its selected image digest.
+3. Drain connections, stop every service sharing that cache, and wait for its workers to exit. For each confirmed retired digest, identify the individual regular file. For example, an image logged as `sha256:<hex>` uses `rootfs-v3-sha256-<hex>.tar`. Remove only that exact file. Leave archives with unknown provenance in place.
+4. Preserve `ssh_host_ed25519_key`, `.host-key.lock`, `.ssh_host_ed25519_key.pending` and all export staging entries. Restart the services. Selecting a pruned digest again requires registry access and rebuilds its archive. Clients continue to use the same SSH host key.
+
 ## Configuration
 
 Set these optional values under `microvm:` in your config file:
@@ -110,7 +121,7 @@ cp config.example.yaml config.yaml
 Set `microvm.ssh_public_key` to your public key, `microvm.image` to an OCI image matching the host architecture, and `microvm.kernel.path` to a compatible guest kernel. On x86-64, preflight checks the physical entry in the Xen PVH note before downloading the image. Use a PVH-capable ELF kernel on x86-64 or an uncompressed Linux `Image` on ARM64. Enable the built-in Linux drivers described in the macOS setup, including the virtio console and vsock.
 
 ```sh
-./ssh-container-on-demand --config config.yaml serve
+./ssh-sandbox --config config.yaml serve
 ```
 
 Connect with the SSH command from the macOS quick start.
@@ -118,6 +129,8 @@ Connect with the SSH command from the macOS quick start.
 The Linux backend attaches the cached OCI archive read-only, creates private ext4 storage when configured, and relays SSH via Cloud Hypervisor's Unix socket. The guest has no NIC or host filesystem share. [Cloud Hypervisor vsock protocol](https://raw.githubusercontent.com/cloud-hypervisor/cloud-hypervisor/main/docs/vsock.md).
 
 ## Upgrades and rollbacks
+
+When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. Both versions use the same `ssh-container-on-demand` directory under the service account’s cache directory so clients keep their trusted SSH host key.
 
 The daemon launches a worker from its installed executable for each connection. The worker arguments and inherited file descriptors can change between releases. Use this order for both an upgrade and a rollback.
 
@@ -140,6 +153,8 @@ make test-vm VM_KERNEL=/path/to/kernel VM_IMAGE=docker.io/library/alpine:3.22
 
 The ordinary `go test ./...` and `go test -race ./...` suites use a worker substitute.
 
+Pull requests and pushes to `master` run on standard GitHub-hosted runners. CI runs vet and race tests on Linux x86-64, Linux ARM64, and Apple silicon. It checks both Linux release packages, validates OpenSpec, and verifies the signed macOS binary and its virtualization entitlement. A separate Linux x86-64 job boots the packaged service with KVM, exercises SSH in both storage modes, and checks memory admission under live cgroup limits. The workflow pins the hypervisor, guest kernel, and Alpine image. [GitHub's Apple silicon runners do not support nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners), so the native macOS guest boot remains a separate release check.
+
 ### Release verification
 
-Before publishing a release, run `make release-check` for the candidate revision on both an Apple silicon Mac and a Linux KVM host. Set `VM_KERNEL` to a compatible local kernel, `VM_KERNEL_SHA256` to its expected checksum recorded with the fixture, and `VM_IMAGE` to a matching Alpine image reference pinned by digest. The target copies the kernel into a private temporary directory, verifies that copy against the supplied digest, builds the release executable for the native host, and boots the verified copy in both storage modes. The target requires explicit passes for kernel preflight and both storage modes. A test filter that omits a required case fails verification. Require both native runs to pass before publishing.
+Before publishing a release, run `make release-check` for the candidate revision on both an Apple silicon Mac and a Linux KVM host. Set `VM_KERNEL` to a compatible local kernel, `VM_KERNEL_SHA256` to its expected checksum recorded with the fixture, and `VM_IMAGE` to a matching Alpine image reference pinned by digest. The target copies the kernel into a private temporary directory, verifies that copy against the supplied digest, builds the release executable for the native host, and boots the verified copy in both storage modes. The target requires explicit passes for kernel preflight, both storage modes, and writable-root isolation on two independent SSH connections in each mode. A test filter that omits a required case fails verification. Require both native runs to pass before publishing.

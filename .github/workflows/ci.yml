@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native tests (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: make test-packages
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: npx --yes @fission-ai/openspec@1.9.0 validate --all --strict
+      - name: Verify the signed macOS package
+        if: runner.os == 'macOS'
+        run: |
+          make build
+          codesign --verify --strict ./ssh-sandbox
+          codesign --display --entitlements - --xml ./ssh-sandbox > "$RUNNER_TEMP/entitlements.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.virtualization' "$RUNNER_TEMP/entitlements.plist")" = true
+
+  guest:
+    name: Linux x64 KVM guest and cgroups
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VM_IMAGE: docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63
+      VM_KERNEL_SHA256: 77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Prepare KVM and pinned guest fixtures
+        working-directory: ${{ runner.temp }}
+        run: |
+          test -c /dev/kvm
+          echo "KERNEL==\"kvm\", OWNER:=\"$(id -u)\", MODE:=\"0600\"" | sudo tee /etc/udev/rules.d/99-ci-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --sysname-match=kvm --action=add
+          sudo udevadm settle
+          test -w /dev/kvm
+          curl -fL --retry 3 -o cloud-hypervisor https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static
+          echo 'ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59  cloud-hypervisor' | sha256sum --check
+          sudo install -m 0755 cloud-hypervisor /usr/local/bin/cloud-hypervisor
+          curl -fL --retry 3 -o vmlinux https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64
+          echo "$VM_KERNEL_SHA256  vmlinux" | sha256sum --check
+      - name: Boot the release package and run SSH sessions
+        run: make release-check VM_KERNEL="$RUNNER_TEMP/vmlinux"
+      - name: Verify live cgroup memory admission and mount identity
+        run: |
+          sudo unshare --mount --propagation private env PATH="$PATH" \
+            GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" CGO_ENABLED=0 \
+            SSHVM_TEST_CGROUP_PARENT=/sys/fs/cgroup SSHVM_TEST_CGROUP_MOUNTS=1 \
+            SSHVM_TEST_BINARY="$PWD/ssh-sandbox" SSHVM_TEST_KERNEL="$RUNNER_TEMP/vmlinux" SSHVM_TEST_IMAGE="$VM_IMAGE" \
+            go test -count=1 -v -run '^TestDelegatedMemoryAdmission$' ./internal/microvm

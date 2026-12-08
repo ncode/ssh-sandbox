@@ -31,7 +31,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 	"golang.org/x/sys/unix"
 )
 
@@ -224,6 +224,13 @@ func prepareGuest(account guestconfig.Account, serial *os.File) error {
 	}
 	if err := os.Symlink("pts/ptmx", filepath.Join(dev, "ptmx")); err != nil {
 		return fmt.Errorf("expose guest /dev/ptmx: %w", err)
+	}
+	for _, link := range []struct{ name, target string }{
+		{"fd", "/proc/self/fd"}, {"stdin", "fd/0"}, {"stdout", "fd/1"}, {"stderr", "fd/2"},
+	} {
+		if err := os.Symlink(link.target, filepath.Join(dev, link.name)); err != nil {
+			return fmt.Errorf("expose guest /dev/%s: %w", link.name, err)
+		}
 	}
 	for _, device := range []struct {
 		name         string

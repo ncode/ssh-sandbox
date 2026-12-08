@@ -1,4 +1,4 @@
-module github.com/ncode/ssh-container-on-demand
+module github.com/ncode/ssh-sandbox
 
 go 1.26.0
 

@@ -28,7 +28,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 )
 
 type directoryMetadata struct {

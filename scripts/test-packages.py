@@ -136,7 +136,9 @@ exec "$REAL_GO" "$@"
     package = subprocess.check_output([real_go, "list", "-f", "{{.ImportPath}}", "./internal/microvm"],
                                       cwd=src, env=dict(env, GOOS="linux", GOARCH="amd64"), text=True).strip()
     required = ["TestPackagedKernelPreflight", "TestRealGuestSessions",
-                "TestRealGuestSessions/ext4", "TestRealGuestSessions/ram"]
+                "TestRealGuestSessions/ext4", "TestRealGuestSessions/ram",
+                "TestRealGuestSessions/ext4/writable-root-isolation",
+                "TestRealGuestSessions/ram/writable-root-isolation"]
     passes = [dict(Action="pass", Package=package, Test=name) for name in required]
     results = work / "events.jsonl"
 
@@ -153,7 +155,8 @@ exec "$REAL_GO" "$@"
     for description, records, status in [
         ("no tests", [], 0),
         *[(name, [r for r in passes if r["Test"] != name], 0) for name in required],
-        ("skipped RAM", passes[:-1] + [dict(passes[-1], Action="skip")], 0),
+        *[("skipped " + name, [dict(r, Action="skip") if r["Test"] == name else r
+                              for r in passes], 0) for name in required],
         ("wrong package", [dict(r, Package="unrelated") for r in passes], 0),
         ("test process failed", passes, 1),
     ]:
@@ -165,6 +168,8 @@ exec "$REAL_GO" "$@"
                                 capture_output=True, text=True)
         if result.returncode == 0:
             raise AssertionError("accepted incomplete VM test run: " + description)
+        if description in required and description not in result.stderr:
+            raise AssertionError("missing test name in release diagnostic: " + description)
     # Use actual amd64 hosts with a missing guest and a substituted arm64 guest.
     env = dict(os.environ, GOOS="linux", GOARCH="amd64", CGO_ENABLED="0")
     overlay = work / "wrong.json"

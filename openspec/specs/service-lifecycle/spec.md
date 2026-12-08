@@ -220,3 +220,41 @@ The service SHALL open its selected configuration without blocking on a FIFO, re
 
 - **WHEN** the selected file is absent or malformed
 - **THEN** startup reports the selected path and original cause
+
+### Requirement: Keep an established SSH probe through the boot deadline
+
+An established SSH readiness probe SHALL retain its connection while awaiting the identification prefix through the remaining boot budget. It SHALL preserve buffered bytes for relay, retry a closed or invalid endpoint while time remains, and promptly stop when the worker exits or the boot context ends.
+
+#### Scenario: Slow healthy endpoint
+
+- **WHEN** a connected endpoint sends its banner after one second within a two-second boot budget
+- **THEN** the original connection becomes ready and the relay reads the complete banner exactly once
+
+#### Scenario: Early close
+
+- **WHEN** an endpoint closes without a valid prefix and the next endpoint is ready
+- **THEN** the service retries and relays the replacement connection
+
+#### Scenario: Silent endpoint
+
+- **WHEN** a connected endpoint stays silent until cancellation, worker exit, or the boot deadline
+- **THEN** the service closes the probe and returns the corresponding cause
+
+### Requirement: Allow CLI discovery before configuration
+
+Service configuration SHALL be loaded by the public serve command. Help, shell completion generation and the private worker SHALL operate independently of service configuration.
+
+#### Scenario: Fresh install
+
+- **WHEN** a user invokes help serve or generates shell completions with no default configuration
+- **THEN** each command succeeds and emits its requested content
+
+#### Scenario: Broken explicit file
+
+- **WHEN** a help or completion invocation specifies a malformed service config
+- **THEN** the informational command still succeeds
+
+#### Scenario: Service invocation
+
+- **WHEN** serve selects an absent or malformed config or the private worker is started
+- **THEN** serve retains its failing diagnostic and the worker uses its inherited inputs

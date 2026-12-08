@@ -313,7 +313,7 @@ func TestAcceptFailureShutdown(t *testing.T) {
 }
 
 func TestDelayedSSHBanner(t *testing.T) {
-	for _, outcome := range []string{"ready", "cancel", "exit"} {
+	for _, outcome := range []string{"ready", "early-close", "cancel", "exit"} {
 		t.Run(outcome, func(t *testing.T) {
 			dir, err := os.MkdirTemp("/tmp", "sshvm-probe-")
 			if err != nil {
@@ -330,10 +330,14 @@ func TestDelayedSSHBanner(t *testing.T) {
 			defer cancel()
 			exited := make(chan struct{})
 			go func() {
-				for {
+				for attempt := 0; ; attempt++ {
 					conn, err := l.Accept()
 					if err != nil {
 						return
+					}
+					if outcome == "early-close" && attempt == 0 {
+						conn.Close()
+						continue
 					}
 					go func() {
 						defer conn.Close()
@@ -346,7 +350,9 @@ func TestDelayedSSHBanner(t *testing.T) {
 						}
 						switch outcome {
 						case "ready":
-							time.Sleep(350 * time.Millisecond)
+							time.Sleep(time.Second)
+							fallthrough
+						case "early-close":
 							fmt.Fprint(conn, "SSH-test\r\n")
 						case "exit":
 							close(exited)
@@ -359,7 +365,7 @@ func TestDelayedSSHBanner(t *testing.T) {
 				}
 			}()
 			conn, err := waitForSSH(ctx, socket, exited)
-			if outcome == "ready" {
+			if outcome == "ready" || outcome == "early-close" {
 				if err != nil {
 					t.Fatal(err)
 				}
