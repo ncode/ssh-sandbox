@@ -1,6 +1,8 @@
-# SSH Container on Demand
+# SSH Sandbox
 
-Get a fresh Linux shell over SSH. Each admitted TCP connection boots a disposable microVM from an OCI image. Apple silicon Macs use Virtualization.framework. Linux hosts use Cloud Hypervisor with KVM. Disconnecting discards the guest and its writes. The guest includes its own SSH server.
+A disposable Linux microVM for every SSH connection.
+
+Connect over SSH to get a fresh Linux shell backed by an OCI image. Apple silicon Macs use Virtualization.framework. Linux hosts use Cloud Hypervisor with KVM. Disconnecting discards the guest and its writes. The guest includes its own SSH server.
 
 ## Quick start on macOS
 
@@ -22,7 +24,7 @@ The [Firecracker CI kernel](https://s3.amazonaws.com/spec.ccfc.min/firecracker-c
 Start the service:
 
 ```sh
-./ssh-container-on-demand --config config.yaml serve
+./ssh-sandbox --config config.yaml serve
 ```
 
 In another terminal, connect with the matching private key. Verify the SSH host key against the fingerprint printed by `serve` before trusting it.
@@ -119,7 +121,7 @@ cp config.example.yaml config.yaml
 Set `microvm.ssh_public_key` to your public key, `microvm.image` to an OCI image matching the host architecture, and `microvm.kernel.path` to a compatible guest kernel. On x86-64, preflight checks the physical entry in the Xen PVH note before downloading the image. Use a PVH-capable ELF kernel on x86-64 or an uncompressed Linux `Image` on ARM64. Enable the built-in Linux drivers described in the macOS setup, including the virtio console and vsock.
 
 ```sh
-./ssh-container-on-demand --config config.yaml serve
+./ssh-sandbox --config config.yaml serve
 ```
 
 Connect with the SSH command from the macOS quick start.
@@ -127,6 +129,8 @@ Connect with the SSH command from the macOS quick start.
 The Linux backend attaches the cached OCI archive read-only, creates private ext4 storage when configured, and relays SSH via Cloud Hypervisor's Unix socket. The guest has no NIC or host filesystem share. [Cloud Hypervisor vsock protocol](https://raw.githubusercontent.com/cloud-hypervisor/cloud-hypervisor/main/docs/vsock.md).
 
 ## Upgrades and rollbacks
+
+When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. Both versions use the same `ssh-container-on-demand` directory under the service account’s cache directory so clients keep their trusted SSH host key.
 
 The daemon launches a worker from its installed executable for each connection. The worker arguments and inherited file descriptors can change between releases. Use this order for both an upgrade and a rollback.
 

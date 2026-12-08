@@ -16,7 +16,7 @@ import (
 	"github.com/creack/pty"
 	server "github.com/gliderlabs/ssh"
 	"github.com/mdlayher/vsock"
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )

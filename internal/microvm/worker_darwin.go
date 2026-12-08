@@ -27,7 +27,7 @@ import (
 	"runtime"
 
 	"github.com/Code-Hex/vz/v3"
-	"github.com/ncode/ssh-container-on-demand/internal/proxy"
+	"github.com/ncode/ssh-sandbox/internal/proxy"
 )
 
 // CheckBackend checks prerequisites before the server prepares its image.

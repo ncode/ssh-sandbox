@@ -1,4 +1,4 @@
-BINARY ?= ssh-container-on-demand
+BINARY ?= ssh-sandbox
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)
 

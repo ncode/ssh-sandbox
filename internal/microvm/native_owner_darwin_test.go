@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ncode/ssh-container-on-demand/internal/microvm/testdata/procsignal"
+	"github.com/ncode/ssh-sandbox/internal/microvm/testdata/procsignal"
 	"golang.org/x/sys/unix"
 )
 

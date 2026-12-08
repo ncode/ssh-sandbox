@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 )
 
 const maxIndexEntries = 200_000

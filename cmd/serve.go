@@ -30,8 +30,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
-	"github.com/ncode/ssh-container-on-demand/internal/microvm"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/microvm"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )

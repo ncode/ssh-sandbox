@@ -31,7 +31,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 	"golang.org/x/sys/unix"
 )
 

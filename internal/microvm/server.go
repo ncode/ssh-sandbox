@@ -36,7 +36,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/ncode/ssh-container-on-demand/internal/proxy"
+	"github.com/ncode/ssh-sandbox/internal/proxy"
 )
 
 const WorkerCommand = "_microvm-worker"

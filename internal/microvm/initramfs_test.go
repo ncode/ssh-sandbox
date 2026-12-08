@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
-	"github.com/ncode/ssh-container-on-demand/internal/guestconfig"
+	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 	"golang.org/x/crypto/ssh"
 	"io"
 	"os"

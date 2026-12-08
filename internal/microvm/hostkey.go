@@ -78,7 +78,7 @@ func generateHostKey(w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	block, err := ssh.MarshalPrivateKey(private, "ssh-container-on-demand")
+	block, err := ssh.MarshalPrivateKey(private, "ssh-sandbox")
 	if err != nil {
 		return err
 	}

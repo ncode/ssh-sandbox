@@ -35,7 +35,7 @@ var cfgFile string
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
-	Use:           "ssh-container-on-demand",
+	Use:           "ssh-sandbox",
 	Short:         "Start an isolated SSH environment on demand",
 	SilenceErrors: true,
 }
@@ -50,7 +50,7 @@ func Execute() {
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.ssh-container-on-demand.yaml)")
+	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.ssh-sandbox.yaml)")
 }
 
 // initConfig reads in config file and ENV variables if set.
@@ -108,19 +108,21 @@ func readRegularConfig(path string) error {
 
 // defaultConfigPath preserves Viper's format order and returns the first discovery error.
 func defaultConfigPath(home string) (string, error) {
-	base := filepath.Join(home, ".ssh-container-on-demand")
-	for _, ext := range viper.SupportedExts {
-		path := base + "." + ext
-		info, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", fmt.Errorf("discover configuration: %w", err)
-		}
-		if !info.IsDir() {
-			return path, nil
+	for _, name := range []string{".ssh-sandbox", ".ssh-container-on-demand"} {
+		base := filepath.Join(home, name)
+		for _, ext := range viper.SupportedExts {
+			path := base + "." + ext
+			info, err := os.Stat(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return "", fmt.Errorf("discover configuration: %w", err)
+			}
+			if !info.IsDir() {
+				return path, nil
+			}
 		}
 	}
-	return "", fmt.Errorf("default configuration %q not found", base)
+	return "", fmt.Errorf("default configuration %q not found", filepath.Join(home, ".ssh-sandbox"))
 }
