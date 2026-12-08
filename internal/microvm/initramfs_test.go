@@ -140,4 +140,29 @@ func TestPublicKeyInputs(t *testing.T) {
 			t.Fatal("valid key", err)
 		}
 	}
+	line := strings.TrimSpace(string(data))
+	for _, tc := range []struct {
+		name, input string
+		valid       bool
+	}{
+		{"inline comment and CRLF", "\r\n" + line + " test key\r\n\t", true},
+		{"damaged prefix", "damaged\n" + line, false},
+		{"damaged suffix", line + "\ndamaged", false},
+		{"embedded carriage return", line + "\rdamaged", false},
+		{"standalone comment before", "# comment\n" + line, false},
+		{"standalone comment after", line + "\n# comment", false},
+		{"two records", line + "\n" + line, false},
+		{"options", "restrict " + line, false},
+		{"malformed", "damaged", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(name, []byte(tc.input), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readPublicKeyFile(name)
+			if (err == nil) != tc.valid || tc.valid && !bytes.Equal(got, data) {
+				t.Fatalf("unexpected key validation result: %v", err)
+			}
+		})
+	}
 }
