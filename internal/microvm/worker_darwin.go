@@ -17,6 +17,23 @@ limitations under the License.
 */
 package microvm
 
+/*
+#cgo LDFLAGS: -framework Security -framework CoreFoundation
+#include <Security/SecTask.h>
+
+static int hasVirtualizationEntitlement(void) {
+	SecTaskRef task = SecTaskCreateFromSelf(NULL);
+	if (task == NULL) return 0;
+	CFTypeRef value = SecTaskCopyValueForEntitlement(task, CFSTR("com.apple.security.virtualization"), NULL);
+	CFRelease(task);
+	if (value == NULL) return 0;
+	int enabled = value == kCFBooleanTrue;
+	CFRelease(value);
+	return enabled;
+}
+*/
+import "C"
+
 import (
 	"context"
 	"errors"
@@ -34,6 +51,9 @@ import (
 func CheckBackend() error {
 	if runtime.GOARCH != "arm64" {
 		return errors.New("serving on macOS requires Apple silicon")
+	}
+	if C.hasVirtualizationEntitlement() == 0 {
+		return errors.New("the running service requires com.apple.security.virtualization; sign the executable with the virtualization entitlement or rebuild with make")
 	}
 	return nil
 }

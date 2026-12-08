@@ -13,7 +13,7 @@ make
 cp config.example.yaml config.yaml
 ```
 
-`make` builds and embeds the Linux guest bootstrap, then signs the macOS binary with the virtualization entitlement. Edit [the example config](config.example.yaml) you copied to `config.yaml`:
+`make` builds and embeds the Linux guest bootstrap, then signs the macOS binary with the virtualization entitlement. If you re-sign the package, include the same entitlement. The service checks its signature before contacting the image registry. Edit [the example config](config.example.yaml) you copied to `config.yaml`:
 
 - `microvm.image`: a Linux ARM64 OCI image with `/bin/sh`. The example uses Alpine. The image supplies the filesystem, not the Linux kernel; its entrypoint and command are not run.
 - `microvm.ssh_public_key`: the path to a file containing one OpenSSH public key. An inline key comment and surrounding blank lines are allowed. Options and additional records are rejected. If you need a key, run `ssh-keygen -t ed25519`.

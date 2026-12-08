@@ -48,8 +48,11 @@ func TestRealGuestSessions(t *testing.T) {
 	if binary == "" || kernel == "" || image == "" {
 		t.Fatal("make test-vm requires a built executable, VM_KERNEL and VM_IMAGE")
 	}
-	if err := CheckBackend(); err != nil {
-		t.Fatal(err)
+	// On macOS the entitlement belongs to the packaged executable.
+	if runtime.GOOS == "linux" {
+		if err := CheckBackend(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	control, err := OpenKernel(kernel)
 	if err != nil {

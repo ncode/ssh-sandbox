@@ -116,6 +116,23 @@ func TestPackagedKernelPreflight(t *testing.T) {
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); http.NotFound(w, r) }))
 	defer registry.Close()
 	dir := t.TempDir()
+	if runtime.GOOS == "darwin" {
+		t.Run("missing-entitlement", func(t *testing.T) {
+			plain := filepath.Join(dir, "plain-service")
+			if out, err := exec.Command("cp", binary, plain).CombinedOutput(); err != nil {
+				t.Fatalf("copy package: %s, %v", out, err)
+			}
+			if out, err := exec.Command("codesign", "--force", "--sign", "-", plain).CombinedOutput(); err != nil {
+				t.Fatalf("re-sign package: %s, %v", out, err)
+			}
+			image := strings.TrimPrefix(registry.URL, "http://") + "/fixture:v1"
+			_, err := startPackagedService(t, t.Context(), plain, kernel, image, 0)
+			if err == nil || !strings.Contains(err.Error(), "com.apple.security.virtualization") ||
+				!strings.Contains(err.Error(), "sign") || requests.Load() != 0 {
+				t.Fatalf("signing preflight: %v, registry requests=%d", err, requests.Load())
+			}
+		})
+	}
 	partial := filepath.Join(dir, "partial")
 	data := make([]byte, 64)
 	copy(data[56:], "ARM\x64")
