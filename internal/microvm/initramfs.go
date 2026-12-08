@@ -21,16 +21,12 @@ import (
 //go:embed assets/bootstrap
 var bootstrap []byte
 
-func PrepareInitramfs(ctx context.Context, keyPath string, account guestconfig.Account) (*os.File, error) {
-	if keyPath == "" {
-		return nil, errors.New("set microvm.ssh_public_key to an OpenSSH public key file")
-	}
+func PrepareInitramfs(ctx context.Context, loginKey ssh.PublicKey, account guestconfig.Account) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	authorizedKey, err := readPublicKeyFile(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("microvm.ssh_public_key: %w", err)
+	if loginKey == nil {
+		return nil, errors.New("missing guest login key")
 	}
 	if len(bootstrap) == 0 {
 		return nil, errors.New("guest bootstrap is not embedded; build the service with make")
@@ -54,14 +50,18 @@ func PrepareInitramfs(ctx context.Context, keyPath string, account guestconfig.A
 	}
 	var archive bytes.Buffer
 	appendCPIO(&archive, "init", 0100755, bootstrap)
-	appendCPIO(&archive, "authorized_key", 0100400, authorizedKey)
+	appendCPIO(&archive, "authorized_key", 0100400, ssh.MarshalAuthorizedKey(loginKey))
 	appendCPIO(&archive, "host_key", 0100400, hostKey)
 	appendCPIO(&archive, "guest_account", 0100400, accountData)
 	appendCPIO(&archive, "TRAILER!!!", 0, nil)
 	return anonymousArchive(&archive)
 }
 
-func readPublicKeyFile(path string) ([]byte, error) {
+// ReadLoginKey selects the single authorized key for this service generation.
+func ReadLoginKey(path string) (ssh.PublicKey, error) {
+	if path == "" {
+		return nil, errors.New("set the path to an OpenSSH public key file")
+	}
 	const limit = 64 << 10
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -95,7 +95,7 @@ func readPublicKeyFile(path string) ([]byte, error) {
 	if err != nil || len(options) != 0 {
 		return nil, errors.New("expected an OpenSSH public key without options")
 	}
-	return ssh.MarshalAuthorizedKey(key), nil
+	return key, nil
 }
 
 // Open the read-only handle and unlink the empty file before writing private bytes.

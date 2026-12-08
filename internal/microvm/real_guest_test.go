@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -66,6 +67,35 @@ func TestRealGuestSessions(t *testing.T) {
 	defer cancel()
 	scratch := t.TempDir()
 	fixture := realGuestImage(t, ctx, image, scratch)
+	t.Run("login-key-selection", func(t *testing.T) {
+		user := guestTestSigner(t)
+		key := filepath.Join(t.TempDir(), "login.pub")
+		if err := os.WriteFile(key, ssh.MarshalAuthorizedKey(user.PublicKey()), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MICROVM.SSH_PUBLIC_KEY", key)
+		replacement := ssh.MarshalAuthorizedKey(guestTestSigner(t).PublicKey())
+		host, ref, ok := strings.Cut(fixture, "/")
+		if !ok {
+			t.Fatal("expected registry fixture")
+		}
+		var rotate sync.Once
+		reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rotate.Do(func() {
+				if err := os.WriteFile(key, replacement, 0600); err != nil {
+					t.Error(err)
+				}
+			})
+			http.Redirect(w, r, "http://"+host+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+		}))
+		defer reg.Close()
+		svc, err := startPackagedService(t, ctx, binary, kernel, strings.TrimPrefix(reg.URL, "http://")+"/"+ref, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.sshConfig.Auth = []ssh.AuthMethod{ssh.PublicKeys(user)}
+		svc.connect(t)
+	})
 	incomplete := buildIncompletePackage(t, ctx, scratch)
 	t.Run("missing-bootstrap", func(t *testing.T) {
 		_, err := startPackagedService(t, ctx, incomplete, kernel, fixture, 0)
@@ -651,18 +681,7 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 	if err := os.MkdirAll(hostDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	signer := func(dir string) ssh.Signer {
-		b, err := stableHostKey(t.Context(), dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := ssh.ParsePrivateKey(b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	user := signer(t.TempDir())
+	user := guestTestSigner(t)
 	keyPath := filepath.Join(configDir, "authorized.pub")
 	if err := os.WriteFile(keyPath, ssh.MarshalAuthorizedKey(user.PublicKey()), 0600); err != nil {
 		t.Fatal(err)
@@ -742,6 +761,19 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		case <-tick.C:
 		}
 	}
+}
+
+func guestTestSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	b, err := stableHostKey(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := ssh.ParsePrivateKey(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return user
 }
 
 func (s *packagedService) connect(t *testing.T) *ssh.Client {
