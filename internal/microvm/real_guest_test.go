@@ -80,6 +80,12 @@ func TestRealGuestSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			client := svc.connect(t)
+			t.Run("loopback", func(t *testing.T) {
+				output, err := realGuestCommand(client, "set -e; ls /sys/class/net; /bin/sshvm-pty-probe loopback")
+				if err != nil || output != "lo\nL" {
+					t.Fatalf("guest loopback: %q, %v", output, err)
+				}
+			})
 			t.Run("descriptor-paths", func(t *testing.T) {
 				session, err := client.NewSession()
 				if err != nil {
