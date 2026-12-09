@@ -20,8 +20,11 @@ package microvm
 import (
 	"context"
 	"crypto/sha256"
+	"debug/pe"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -258,6 +261,38 @@ func validateKernel(file *os.File, x86 bool) error {
 	}
 	if info.Size() == int64(len(header)) {
 		return errors.New("missing ARM64 Image payload")
+	}
+	if string(header[:2]) == "MZ" {
+		return validateARM64Sections(file, info.Size(), int64(binary.LittleEndian.Uint32(header[60:])))
+	}
+	return nil
+}
+
+// EFI section sizes describe the bytes on disk. The Linux runtime image size includes BSS.
+func validateARM64Sections(file io.ReaderAt, size, offset int64) error {
+	var signature [4]byte
+	if _, err := file.ReadAt(signature[:], offset); err != nil || string(signature[:]) != "PE\x00\x00" {
+		return errors.New("invalid ARM64 PE signature")
+	}
+	r := io.NewSectionReader(file, offset+4, size-offset-4)
+	var coff pe.FileHeader
+	if err := binary.Read(r, binary.LittleEndian, &coff); err != nil {
+		return fmt.Errorf("read ARM64 PE header: %w", err)
+	}
+	if coff.Machine != pe.IMAGE_FILE_MACHINE_ARM64 || coff.NumberOfSections == 0 {
+		return errors.New("invalid ARM64 PE section table")
+	}
+	if _, err := r.Seek(int64(coff.SizeOfOptionalHeader), io.SeekCurrent); err != nil {
+		return err
+	}
+	for range coff.NumberOfSections {
+		var section pe.SectionHeader32
+		if err := binary.Read(r, binary.LittleEndian, &section); err != nil {
+			return fmt.Errorf("read ARM64 PE section: %w", err)
+		}
+		if section.SizeOfRawData != 0 && int64(section.PointerToRawData)+int64(section.SizeOfRawData) > size {
+			return errors.New("ARM64 PE section extends beyond kernel file")
+		}
 	}
 	return nil
 }
