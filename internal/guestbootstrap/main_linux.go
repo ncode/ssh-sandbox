@@ -140,6 +140,9 @@ func guestConsole() (*os.File, error) {
 }
 
 func prepareGuest(account guestconfig.Account, serial *os.File) error {
+	if err := enableLoopback(); err != nil {
+		return fmt.Errorf("enable guest loopback: %w", err)
+	}
 	if err := os.MkdirAll("/dev/pts", 0755); err != nil {
 		return err
 	}
@@ -214,6 +217,13 @@ func prepareGuest(account guestconfig.Account, serial *os.File) error {
 	if err := unix.Mount("tmpfs", dev, "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "size=1m,mode=0755"); err != nil {
 		return err
 	}
+	shm := filepath.Join(dev, "shm")
+	if err := os.Mkdir(shm, 0755); err != nil {
+		return err
+	}
+	if err := unix.Mount("tmpfs", shm, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=64m,mode=1777"); err != nil {
+		return fmt.Errorf("mount guest /dev/shm: %w", err)
+	}
 	// The SSH server and its chrooted sessions need to see the same PTYs.
 	pts := filepath.Join(dev, "pts")
 	if err := os.Mkdir(pts, 0755); err != nil {
@@ -266,6 +276,23 @@ func prepareGuest(account guestconfig.Account, serial *os.File) error {
 		return fmt.Errorf("OCI image has no usable /bin/sh for login account: %w", err)
 	}
 	return nil
+}
+
+func enableLoopback() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq("lo")
+	if err != nil {
+		return err
+	}
+	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr); err != nil {
+		return err
+	}
+	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
+	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
 }
 
 func verifyLoginShell(account guestconfig.Account) error {

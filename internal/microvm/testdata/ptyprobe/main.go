@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -22,6 +23,9 @@ func main() {
 
 func probe() error {
 	if len(os.Args) == 2 {
+		if os.Args[1] == "loopback" {
+			return loopback()
+		}
 		if os.Args[1] == "size" {
 			size, err := unix.IoctlGetWinsize(1, unix.TIOCGWINSZ)
 			if err != nil {
@@ -74,6 +78,33 @@ func probe() error {
 		return fmt.Errorf("unexpected terminal data %q", got[:])
 	}
 	fmt.Println("nested PTY passed")
+	return nil
+}
+
+func loopback() error {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	client, err := net.DialTimeout("tcp4", listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if _, err := io.WriteString(client, "L"); err != nil {
+		return err
+	}
+	peer, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer peer.Close()
+	var data [1]byte
+	if _, err := io.ReadFull(peer, data[:]); err != nil {
+		return err
+	}
+	fmt.Println(string(data[:]))
 	return nil
 }
 

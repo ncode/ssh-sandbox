@@ -92,6 +92,10 @@ func init() {
 			if image == "" {
 				return fmt.Errorf("set microvm.image to a linux/%s OCI image", runtime.GOARCH)
 			}
+			loginKey, err := microvm.ReadLoginKey(viper.GetString("microvm.ssh_public_key"))
+			if err != nil {
+				return fmt.Errorf("microvm.ssh_public_key: %w", err)
+			}
 			rootfs, err := microvm.PrepareOCI(ctx, image)
 			if err != nil {
 				return err
@@ -101,7 +105,7 @@ func init() {
 				return fmt.Errorf("open cached root filesystem: %w", err)
 			}
 			defer archive.Close()
-			initrd, err := microvm.PrepareInitramfs(ctx, viper.GetString("microvm.ssh_public_key"), account)
+			initrd, err := microvm.PrepareInitramfs(ctx, loginKey, account)
 			if err != nil {
 				return err
 			}

@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestPVHKernel(t *testing.T) {
@@ -116,6 +118,23 @@ func TestPackagedKernelPreflight(t *testing.T) {
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); http.NotFound(w, r) }))
 	defer registry.Close()
 	dir := t.TempDir()
+	if runtime.GOOS == "darwin" {
+		t.Run("missing-entitlement", func(t *testing.T) {
+			plain := filepath.Join(dir, "plain-service")
+			if out, err := exec.Command("cp", binary, plain).CombinedOutput(); err != nil {
+				t.Fatalf("copy package: %s, %v", out, err)
+			}
+			if out, err := exec.Command("codesign", "--force", "--sign", "-", plain).CombinedOutput(); err != nil {
+				t.Fatalf("re-sign package: %s, %v", out, err)
+			}
+			image := strings.TrimPrefix(registry.URL, "http://") + "/fixture:v1"
+			_, err := startPackagedService(t, t.Context(), plain, kernel, image, 0)
+			if err == nil || !strings.Contains(err.Error(), "com.apple.security.virtualization") ||
+				!strings.Contains(err.Error(), "sign") || requests.Load() != 0 {
+				t.Fatalf("signing preflight: %v, registry requests=%d", err, requests.Load())
+			}
+		})
+	}
 	partial := filepath.Join(dir, "partial")
 	data := make([]byte, 64)
 	copy(data[56:], "ARM\x64")
@@ -127,20 +146,37 @@ func TestPackagedKernelPreflight(t *testing.T) {
 	if err := os.WriteFile(partial, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, candidate := range []string{partial, kernel} {
+	publicKey := filepath.Join(dir, "login.pub")
+	if err := os.WriteFile(publicKey, ssh.MarshalAuthorizedKey(guestTestSigner(t).PublicKey()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	malformed := filepath.Join(dir, "malformed.pub")
+	if err := os.WriteFile(malformed, []byte("invalid record"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kernel, key, diagnostic string }{
+		{partial, publicKey, want}, {kernel, filepath.Join(dir, "absent.pub"), "microvm.ssh_public_key"},
+		{kernel, malformed, "microvm.ssh_public_key"}, {kernel, publicKey, ""},
+	} {
+		requests.Store(0)
 		config := filepath.Join(dir, "config.json")
-		writeFixtureJSON(t, config, map[string]any{"microvm": map[string]any{"kernel": map[string]string{"path": candidate}, "image": strings.TrimPrefix(registry.URL, "http://") + "/fixture:v1"}})
+		writeFixtureJSON(t, config, map[string]any{"microvm": map[string]any{"kernel": map[string]string{"path": tc.kernel}, "ssh_public_key": tc.key, "image": strings.TrimPrefix(registry.URL, "http://") + "/fixture:v1"}})
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		cmd := exec.CommandContext(ctx, binary, "--config", config, "serve", "--listen", "127.0.0.1:0")
+		home := t.TempDir()
+		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "DOCKER_CONFIG="+home)
 		output, err := cmd.CombinedOutput()
 		cancel()
 		log := string(output)
 		if err == nil || strings.Contains(log, "listening for SSH connections") {
 			t.Fatalf("unexpected listener startup: %v", err)
 		}
-		if candidate == partial {
-			if !strings.Contains(log, "microvm.kernel.path") || !strings.Contains(log, want) || requests.Load() != 0 {
-				t.Fatalf("truncated kernel: requests=%d, %s", requests.Load(), log)
+		if tc.diagnostic != "" {
+			if !strings.Contains(log, tc.diagnostic) || requests.Load() != 0 || tc.kernel == partial && !strings.Contains(log, "microvm.kernel.path") {
+				t.Fatalf("local input preflight: requests=%d, %s", requests.Load(), log)
+			}
+			if _, err := os.Stat(fixtureHostCache(home)); !os.IsNotExist(err) {
+				t.Fatalf("local input failure touched the cache: %v", err)
 			}
 		} else if requests.Load() == 0 {
 			t.Fatalf("compatible kernel did not reach fixture registry: %s", log)

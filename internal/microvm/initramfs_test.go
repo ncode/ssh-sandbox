@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
-	"github.com/ncode/ssh-sandbox/internal/guestconfig"
-	"golang.org/x/crypto/ssh"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +15,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestAnonymousArchive(t *testing.T) {
@@ -103,10 +103,10 @@ func TestPublicKeyInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := PrepareInitramfs(t.Context(), fifo, guestconfig.Account{}); done <- err }()
+	go func() { _, err := ReadLoginKey(fifo); done <- err }()
 	select {
 	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "microvm.ssh_public_key") {
+		if err == nil || !strings.Contains(err.Error(), "regular public-key file") {
 			t.Fatal(err)
 		}
 	case <-time.After(500 * time.Millisecond):
@@ -125,7 +125,7 @@ func TestPublicKeyInputs(t *testing.T) {
 	if err := os.WriteFile(name, append(data, bytes.Repeat([]byte(" "), 1<<20)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PrepareInitramfs(t.Context(), name, guestconfig.Account{}); err == nil || !strings.Contains(err.Error(), "microvm.ssh_public_key") {
+	if _, err := ReadLoginKey(name); err == nil || !strings.Contains(err.Error(), "64 KiB") {
 		t.Fatal("oversized key", err)
 	}
 	if err := os.WriteFile(name, data, 0600); err != nil {
@@ -135,8 +135,8 @@ func TestPublicKeyInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{name, name + ".link"} {
-		got, err := readPublicKeyFile(path)
-		if err != nil || !bytes.Equal(got, data) {
+		got, err := ReadLoginKey(path)
+		if err != nil || !bytes.Equal(ssh.MarshalAuthorizedKey(got), data) {
 			t.Fatal("valid key", err)
 		}
 	}
@@ -159,8 +159,8 @@ func TestPublicKeyInputs(t *testing.T) {
 			if err := os.WriteFile(name, []byte(tc.input), 0600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := readPublicKeyFile(name)
-			if (err == nil) != tc.valid || tc.valid && !bytes.Equal(got, data) {
+			got, err := ReadLoginKey(name)
+			if (err == nil) != tc.valid || tc.valid && !bytes.Equal(ssh.MarshalAuthorizedKey(got), data) {
 				t.Fatalf("unexpected key validation result: %v", err)
 			}
 		})
