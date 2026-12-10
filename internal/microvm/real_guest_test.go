@@ -872,7 +872,7 @@ func TestPrivateAcceptanceFixture(t *testing.T) {
 	t.Setenv("DOCKER_CONFIG", config)
 	configPath := filepath.Join(config, "config.json")
 	writeFixtureJSON(t, configPath, map[string]any{"auths": map[string]any{}})
-	if _, err := resolveOCIImage(t.Context(), ref.Name()); err == nil {
+	if _, err := resolveOCIImage(t.Context(), ref); err == nil {
 		t.Fatal("private base accepted without credentials")
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte("reader:" + password))
@@ -884,7 +884,11 @@ func TestPrivateAcceptanceFixture(t *testing.T) {
 
 func realGuestImage(t *testing.T, ctx context.Context, reference, scratch string) string {
 	t.Helper()
-	image, err := resolveOCIImage(ctx, reference)
+	ref, err := name.ParseReference(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := resolveOCIImage(ctx, ref)
 	if err != nil {
 		t.Fatalf("load VM_IMAGE: %v", err)
 	}

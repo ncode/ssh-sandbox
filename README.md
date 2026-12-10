@@ -47,7 +47,10 @@ sequenceDiagram
     participant G as Linux guest
 
     Note over S,W: 1. Server startup
-    S->>R: Resolve image for host architecture
+    S->>A: Check previously resolved digest pin
+    opt Tag or missing pinned archive
+        S->>R: Resolve image for host architecture
+    end
     alt Cache miss
         S->>R: Fetch OCI layers
         S->>A: Cache rootfs by digest
@@ -84,7 +87,7 @@ The service keeps one completed root filesystem archive per resolved image diges
 
 1. Locate the cache for the account running the service. On macOS it is `$HOME/Library/Caches/ssh-container-on-demand`. On Linux it is `${XDG_CACHE_HOME:-$HOME/.cache}/ssh-container-on-demand`. Use the home and environment of the service account.
 2. Record the platform image digests used by current deployments and any versions you intend to roll back to. The startup log prints the resolved digest when preparing or reusing an image. A tag can move, and a multi-platform index digest can differ from its selected image digest.
-3. Drain connections, stop every service sharing that cache, and wait for its workers to exit. For each confirmed retired digest, identify the individual regular file. For example, an image logged as `sha256:<hex>` uses `rootfs-v3-sha256-<hex>.tar`. Remove only that exact file. Leave archives with unknown provenance in place.
+3. Drain connections, stop every service sharing that cache, and wait for its workers to exit. For each confirmed retired digest, identify the individual regular file. For example, an image logged as `sha256:<hex>` uses `rootfs-v3-sha256-<hex>.tar`. Remove only that exact file. The small `pin-v1-linux-*` symlinks record resolved pins and retain no archive data. They can stay in place when pruning. Leave archives with unknown provenance in place.
 4. Preserve `ssh_host_ed25519_key`, `.host-key.lock`, `.ssh_host_ed25519_key.pending` and all export staging entries. Restart the services. Selecting a pruned digest again requires registry access and rebuilds its archive. Clients continue to use the same SSH host key.
 
 ## Configuration
@@ -102,6 +105,8 @@ Set these optional values under `microvm:` in your config file:
 On Linux, startup compares the total configured guest memory (`memory_mib` times `--max-connections`) with physical RAM and the tightest visible cgroup v1 or v2 hard memory limit, rounded down to MiB. Workers check their own allocation against the current ceiling again before launch. Capacity errors identify the requested allocation, ceiling and limiting source. Namespace boundaries can hide outer limits. Budget extra memory for the backend and other processes.
 
 The default login starts in `/home/shell`. If you set `username`, use that name in your SSH command. Each guest's hostname is picked from the [bundled Brazilian mythology list](internal/microvm/brazilian_mythology_names.txt), normalized for Linux and given a suffix to distinguish concurrent VMs, for example `pirarucu-2750431623`. This is the hostname you see inside the guest, not a new address to connect to.
+
+A digest-pinned image can restart offline after its first successful online preparation with this release. The cache records the selected Linux platform manifest for that repository, pin and architecture. Mutable tags still require registry access at every startup. An older archive without a resolution record needs one online lookup. A read-only cache must already contain the record for offline use. The service validates the archive before listening in both storage modes.
 
 Cold OCI preparation allows up to 200,000 index entries and 256 MiB of accounted metadata, including temporary layer overlap. Relative symlinks that traverse above the guest root produce an image preparation error. In a shared cache, simultaneous starts for the same digest share one export. Different digests can export concurrently. Writable cache preparation reclaims interrupted versioned exports, including exports of other digests. Older `.export-*` directories have no ownership lease. To reclaim one, stop all service processes that use that cache, verify the individual directory, its owner and its contents, and remove only that confirmed staging directory. The first start with this exporter rebuilds older cached archives by image digest.
 

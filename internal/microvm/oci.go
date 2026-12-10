@@ -19,12 +19,14 @@ package microvm
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -39,7 +41,29 @@ import (
 func PrepareOCI(ctx context.Context, reference string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	img, err := resolveOCIImage(ctx, reference)
+	ref, err := name.ParseReference(reference)
+	if err != nil {
+		return "", fmt.Errorf("microvm.image: %w", err)
+	}
+	cache, err := cachePath()
+	if err != nil {
+		return "", err
+	}
+	var record string
+	if pin, ok := ref.(name.Digest); ok {
+		record = pinRecordPath(cache, pin, runtime.GOARCH)
+		selected, err := readPinnedDigest(record)
+		switch {
+		case err == nil:
+			disk, err := prepareCachedRootFS(ctx, cache, nil, selected)
+			if err != nil || disk != "" {
+				return disk, err
+			}
+		case !errors.Is(err, os.ErrNotExist):
+			return "", fmt.Errorf("read cached OCI pin: %w", err)
+		}
+	}
+	img, err := resolveOCIImage(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -47,18 +71,68 @@ func PrepareOCI(ctx context.Context, reference string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read OCI image digest: %w", err)
 	}
-	cache, err := cachePath()
+	disk, err := prepareCachedRootFS(ctx, cache, img, digest)
 	if err != nil {
 		return "", err
 	}
-	return prepareCachedRootFS(ctx, cache, img, digest)
+	if record != "" {
+		if err := publishPinnedDigest(record, digest); err != nil {
+			return "", fmt.Errorf("record resolved OCI pin: %w", err)
+		}
+	}
+	return disk, nil
 }
 
-func resolveOCIImage(ctx context.Context, reference string) (v1.Image, error) {
-	ref, err := name.ParseReference(reference)
+func pinRecordPath(cache string, pin name.Digest, arch string) string {
+	return filepath.Join(cache, fmt.Sprintf("pin-v1-linux-%s-%x", arch, sha256.Sum256([]byte(pin.Name()))))
+}
+
+func archiveName(digest v1.Hash) string {
+	return "rootfs-v3-" + digest.Algorithm + "-" + digest.Hex + ".tar"
+}
+
+// Read the link text without following it. Only canonical cache basenames are valid.
+func readPinnedDigest(record string) (v1.Hash, error) {
+	target, err := os.Readlink(record)
 	if err != nil {
-		return nil, fmt.Errorf("microvm.image: %w", err)
+		return v1.Hash{}, err
 	}
+	raw := strings.TrimSuffix(strings.TrimPrefix(target, "rootfs-v3-"), ".tar")
+	digest, err := v1.NewHash(strings.Replace(raw, "-", ":", 1))
+	if err != nil || target != archiveName(digest) {
+		return v1.Hash{}, errors.New("invalid cached OCI pin target")
+	}
+	return digest, nil
+}
+
+func publishPinnedDigest(record string, digest v1.Hash) error {
+	// Symlink creation publishes a complete mapping without retaining archive blocks.
+	err := os.Symlink(archiveName(digest), record)
+	if errors.Is(err, os.ErrExist) {
+		got, err := readPinnedDigest(record)
+		if err != nil {
+			return err
+		}
+		if got != digest {
+			return errors.New("cached OCI pin disagrees with registry")
+		}
+		return nil
+	}
+	if readOnlyCache(err) {
+		// Older read-only caches can still resolve and serve their archive online.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(record))
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+func resolveOCIImage(ctx context.Context, ref name.Reference) (v1.Image, error) {
 	img, err := remote.Image(ref, remote.WithContext(ctx), remote.WithAuthFromKeychain(authn.DefaultKeychain), remote.WithPlatform(v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
 	if err != nil {
 		return nil, fmt.Errorf("resolve OCI image: %w", err)
@@ -74,7 +148,7 @@ func resolveOCIImage(ctx context.Context, reference string) (v1.Image, error) {
 }
 
 func prepareCachedRootFS(ctx context.Context, cache string, img v1.Image, digest v1.Hash) (result string, err error) {
-	name := "rootfs-v3-" + digest.Algorithm + "-" + digest.Hex + ".tar"
+	name := archiveName(digest)
 	disk := filepath.Join(cache, name)
 	hit, err := cachedArchive(disk)
 	if err != nil {
@@ -102,6 +176,10 @@ func prepareCachedRootFS(ctx context.Context, cache string, img v1.Image, digest
 			err = errors.Join(err, releaseErr)
 		}
 	}()
+	// A pin may outlive its archive. Wait for any active export before reporting a miss.
+	if img == nil {
+		return "", nil
+	}
 	log.Printf("preparing OCI image %s", digest)
 	if err := stage.write(ctx, img); err != nil {
 		return "", fmt.Errorf("export OCI root filesystem: %w", err)
