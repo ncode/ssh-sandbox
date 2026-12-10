@@ -609,6 +609,13 @@ func fixtureHostCache(home string) string {
 	return filepath.Join(cache, "ssh-container-on-demand")
 }
 
+func fixtureIdentityDir(home string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Application Support", "ssh-sandbox")
+	}
+	return filepath.Join(home, ".config", "ssh-sandbox")
+}
+
 func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, image string) {
 	home := t.TempDir()
 	cache := fixtureHostCache(home)
@@ -632,7 +639,8 @@ func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, ima
 			t.Fatal(err)
 		}
 	})
-	lock := filepath.Join(cache, ".host-key.lock")
+	identity := fixtureIdentityDir(home)
+	lock := filepath.Join(identity, ".host-key.lock")
 	if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -651,6 +659,11 @@ func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, ima
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { os.Chmod(cache, 0700) })
+			if err := os.Chmod(identity, 0500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(identity, 0700) })
+			keysBefore := cacheSnapshot(t, identity)
 			before := cacheSnapshot(t, cache)
 			t.Run("serve", func(t *testing.T) {
 				svc, err := launchService(t, ctx, binary, kernel, image, home, 0, 768, 1)
@@ -660,7 +673,7 @@ func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, ima
 				svc.sshConfig.HostKeyCallback = expected
 				svc.connect(t)
 			})
-			if !maps.Equal(before, cacheSnapshot(t, cache)) {
+			if !maps.Equal(keysBefore, cacheSnapshot(t, identity)) || !maps.Equal(before, cacheSnapshot(t, cache)) {
 				t.Fatal("starting with a warm cache changed its entries")
 			}
 		})
@@ -694,7 +707,7 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, binary, "--config", config, "serve", "--listen", "127.0.0.1:0", "--boot-timeout", "90s", "--max-connections", strconv.Itoa(slots))
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CACHE_HOME="+cache, "TMPDIR="+scratch, "DOCKER_CONFIG="+home)
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "TMPDIR="+scratch, "DOCKER_CONFIG="+home)
 	cmd.Stdout, cmd.Stderr = logs, logs
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
@@ -736,7 +749,7 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		}
 		for _, line := range strings.Split(string(logs), "\n") {
 			if _, addr, ok := strings.Cut(line, "listening for SSH connections on "); ok {
-				host, err := os.ReadFile(filepath.Join(hostDir, canonicalKey))
+				host, err := os.ReadFile(filepath.Join(fixtureIdentityDir(home), canonicalKey))
 				if err != nil {
 					return nil, err
 				}

@@ -44,7 +44,6 @@ The service SHALL authenticate the configured username and public key inside the
 - **AND** an SSH terminal request can allocate a guest terminal
 
 ### Requirement: Startup cancellation interrupts host-key coordination
-
 A service waiting to create or recover its SSH identity SHALL honor startup cancellation while the publisher still holds its lock. A cancelled waiter SHALL preserve the publisher’s files and the stable identity.
 
 #### Scenario: Cold or pending identity
@@ -59,11 +58,10 @@ A service waiting to create or recover its SSH identity SHALL honor startup canc
 
 #### Scenario: Read-only warm reuse
 
-- **WHEN** a valid canonical key exists in a read-only cache and no pending publication requires recovery
+- **WHEN** a valid canonical key exists in a read-only identity directory and no pending publication requires recovery
 - **THEN** startup reuses it without requiring a writable lock
 
 ### Requirement: Cold host-key publication is recoverable
-
 First initialization SHALL publish exactly one service-created name for the active private host key. Concurrent starts, process interruption and subsequent rotation SHALL preserve the operator’s canonical identity and keep private bytes out of diagnostics.
 
 #### Scenario: Interrupted before publication
@@ -78,7 +76,7 @@ First initialization SHALL publish exactly one service-created name for the acti
 
 #### Scenario: Concurrent cold starts
 
-- **WHEN** two servers initialize the same empty cache concurrently and one is interrupted at a publication boundary
+- **WHEN** two servers initialize the same empty identity directory concurrently and one is interrupted at a publication boundary
 - **THEN** each successful server uses the same canonical identity and recovery preserves that identity
 
 #### Scenario: Existing key and operator rotation
@@ -92,7 +90,6 @@ First initialization SHALL publish exactly one service-created name for the acti
 - **THEN** the service fails safely with a diagnostic and preserves unrelated files and any existing canonical identity
 
 ### Requirement: Key-bearing boot images follow their owners
-
 The service SHALL reclaim per-run and per-worker copies of the key-bearing initramfs on normal shutdown, failed preparation, or abrupt loss of the serving process. Recovery SHALL also work with no active workers and without requiring a restart.
 
 #### Scenario: Parent loss during preparation or idle service
@@ -107,8 +104,8 @@ The service SHALL reclaim per-run and per-worker copies of the key-bearing initr
 
 #### Scenario: Independent server and stable key
 
-- **WHEN** two servers use the same stable cached host identity and one exits
-- **THEN** the other can finish an active session and boot a new guest with the pinned host key, and the cached identity remains usable after restart
+- **WHEN** two servers use the same persistent host identity and one exits
+- **THEN** the other can finish an active session and boot a new guest with the pinned host key, and the persistent identity remains usable after restart
 
 #### Scenario: Startup failure and normal shutdown
 
@@ -116,17 +113,16 @@ The service SHALL reclaim per-run and per-worker copies of the key-bearing initr
 - **THEN** all transient archive descriptors and named private copies owned by the failed launch or ended server are released
 
 ### Requirement: A warm cache permits read-only reuse of the canonical host key
-
-When a complete cached image and valid canonical host key are readable and the reserved pending name is absent, the service SHALL use the existing validated identity without requiring or attempting a cache write.
+When a complete cached image and valid canonical host key are readable and the reserved pending name is absent, the service SHALL use the existing validated identity without requiring or attempting a write to either directory.
 
 #### Scenario: First start with a provisioned identity
 
-- **WHEN** an unprivileged service starts with a private read-only cache, a mode-0400 valid key, and no lock or pending file
-- **THEN** a guest accepts a login pinned to the preprovisioned public fingerprint and the cache gains no entries
+- **WHEN** an unprivileged service starts with a complete cache, a private read-only identity directory, a mode-0400 valid key, and no lock or pending file
+- **THEN** a guest accepts a login pinned to the preprovisioned public fingerprint and neither directory gains entries
 
 #### Scenario: Existing lock on read-only storage
 
-- **WHEN** the same warm cache already contains a private lock from an earlier run
+- **WHEN** the same identity directory already contains a private lock from an earlier run
 - **THEN** the service starts without opening it for writing and a restart presents the same fingerprint
 
 #### Scenario: Recovery needs a write
@@ -238,7 +234,6 @@ Before accepting SSH authentication in either storage mode, the guest SHALL exec
 - **THEN** the guest fails readiness and cleans up the probe and its descendants
 
 ### Requirement: Durable host-key publication
-
 Before returning a newly published identity, the service SHALL flush the candidate and the directory entry using the platform filesystem synchronization operations. Concurrent starts and retries SHALL honor the publication boundary.
 
 #### Scenario: New or recovered candidate
@@ -253,8 +248,8 @@ Before returning a newly published identity, the service SHALL flush the candida
 
 #### Scenario: Read-only warm identity
 
-- **WHEN** the service opens a fully provisioned private read-only cache
-- **THEN** it can reuse the canonical fingerprint without mutating the cache
+- **WHEN** the service opens a fully provisioned private read-only identity directory
+- **THEN** it can reuse the canonical fingerprint without mutating the identity directory
 
 ### Requirement: Document offline pruning of retired image archives
 
@@ -283,3 +278,27 @@ Each Linux guest SHALL bring up its loopback interface before SSH readiness so t
 
 - **WHEN** loopback becomes available
 - **THEN** the only network interface supplied to the guest is loopback and SSH continues over vsock
+
+### Requirement: Persistent service identity across cache eviction
+
+The service SHALL keep its active SSH host key, recovery candidate and publication lock in persistent per-user application storage. Migration SHALL preserve the trusted fingerprint and the existing publication guarantees.
+
+#### Scenario: Upgrade with a legacy identity
+
+- **WHEN** persistent storage is empty and a readable, valid canonical key exists in the legacy cache
+- **THEN** startup imports that key, including from a read-only cache, and retains the legacy key for rollback
+
+#### Scenario: Cold start and cache eviction
+
+- **WHEN** the service initializes on a clean account and its entire image cache is later removed and rebuilt
+- **THEN** the next startup presents the original fingerprint and a clean installation creates no private key in the cache
+
+#### Scenario: Recovery and concurrent startup
+
+- **WHEN** concurrent starts find a legacy pending candidate or an interrupted destination publication
+- **THEN** successful starts converge on one validated identity and a valid pending key is recovered
+
+#### Scenario: Invalid identity or rotated persistent key
+
+- **WHEN** legacy validation fails during first migration, or a persistent canonical key already exists
+- **THEN** migration propagates validation errors without silently rotating trust, and an existing valid persistent key takes precedence over legacy state

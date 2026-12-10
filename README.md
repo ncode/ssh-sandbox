@@ -52,7 +52,7 @@ sequenceDiagram
         S->>R: Fetch OCI layers
         S->>A: Cache rootfs by digest
     end
-    S->>A: Load or create SSH host key
+    S->>S: Load or create persistent SSH host key
     S->>S: Prepare initramfs<br/>Listen for TCP
 
     Note over C,G: 2. Each admitted connection
@@ -73,8 +73,8 @@ sequenceDiagram
     W->>W: Delete VM state and disk
 ```
 
-- **Shared across guests:** `serve` resolves the image at startup and reuses a flattened archive by digest. The archive (limited to 1 GiB) and the stable SSH host key are stored in the user's cache directory. Each server keeps the validated kernel open until shutdown. Replace the configured path atomically and restart the service to select a new kernel. Each server prepares its initramfs in an unlinked file and passes a read-only descriptor to its workers. The operating system releases it when its last user exits. Older releases could leave named `sshvm-initramfs-*.cpio` files in the temporary directory. Remove an old file individually after confirming the server that created it and its workers have stopped. Keep the cached host key for subsequent logins.
-- **Host-key recovery:** The cache keeps a private `ssh_host_ed25519_key` and a stable `.host-key.lock`. A fully prepared read-only cache can reuse its canonical key when the pending name is absent, with or without an existing lock. On restart, a valid unpublished `.ssh_host_ed25519_key.pending` is promoted if the canonical key is absent. A partial candidate is regenerated. Stop all publishers before rotating the canonical key. When upgrading, inspect legacy `.host-key-*` entries individually after all old publishers have stopped. Verify the owner, permissions and inode against the canonical file before removing a confirmed leftover. Preserve the canonical key and lock file.
+- **Shared across guests:** `serve` resolves the image at startup and reuses a flattened archive by digest. The archive (limited to 1 GiB) is stored in the service account’s cache directory. Each server keeps the validated kernel open until shutdown. Replace the configured path atomically and restart the service to select a new kernel. Each server prepares its initramfs in an unlinked file and passes a read-only descriptor to its workers. The operating system releases it when its last user exits. Older releases could leave named `sshvm-initramfs-*.cpio` files in the temporary directory. Remove an old file individually after confirming the server that created it and its workers have stopped.
+- **Host-key recovery:** The persistent identity directory is `$HOME/Library/Application Support/ssh-sandbox` on macOS and `${XDG_CONFIG_HOME:-$HOME/.config}/ssh-sandbox` on Linux. Back up this directory privately. It keeps a private `ssh_host_ed25519_key` and a stable `.host-key.lock`. A fully prepared read-only identity directory can reuse its canonical key when the pending name is absent, with or without an existing lock. On restart, a valid unpublished `.ssh_host_ed25519_key.pending` is promoted if the canonical key is absent. A partial candidate is regenerated. Stop all publishers before rotating the canonical key. When upgrading, inspect legacy `.host-key-*` entries individually after all old publishers have stopped. Verify the owner, permissions and inode against the canonical file before removing a confirmed leftover. Preserve the canonical key and lock file.
 - **Private to each VM:** The guest unpacks the archive into a writable root filesystem and restores file ownership and ordinary permissions from the image before login. Regular files and image directories retain their modification times, except where guest setup changes them. System files owned by root stay root-owned, and the login user can write to their home directory. Programs in the same guest can communicate over IPv4 loopback and share objects in `/dev/shm`. Its private tmpfs uses guest memory on demand up to 64 MiB. The VM has no external network adapter or host directory mount. The chroot includes read-only `/proc` and `/sys`, hides other users' processes with `hidepid=2`, and makes SSH terminals available under `/dev/pts`.
 - **Deleted on disconnect, shutdown, or loss of the serving process:** The worker and its VM are torn down, and the private disk file is removed. The host cache remains. SSH multiplexing reuses one TCP connection, so multiplexed sessions share one VM.
 
@@ -130,13 +130,13 @@ The Linux backend attaches the cached OCI archive read-only, creates private ext
 
 ## Upgrades and rollbacks
 
-When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. Both versions use the same `ssh-container-on-demand` directory under the service account’s cache directory so clients keep their trusted SSH host key.
+When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. On first use the new release imports the validated legacy cache key into persistent storage, retaining the original for rollback. A new installation generates its key in persistent storage. Before rolling back after cache removal, a new installation, or a key rotation, provision the current private key at the older release’s canonical cache path with service-account ownership and mode 0600. Verify the trusted fingerprint before resuming service.
 
 The daemon launches a worker from its installed executable for each connection. The worker arguments and inherited file descriptors can change between releases. Use this order for both an upgrade and a rollback.
 
 1. Build or stage the target release at a separate path. Keep the current executable available for rollback.
 2. Drain active SSH connections, then stop every service using the executable. Wait for graceful shutdown to finish reaping workers. Stopping a service ends its remaining disposable sessions.
-3. Replace the installed executable and restart the service with the same configuration, service account and host-key cache.
+3. Replace the installed executable and restart the service with the same configuration, service account and persistent identity directory.
 4. Connect using the previously trusted host key and run a command such as `id -u`. Successful authentication and the configured UID verify that the restarted daemon can launch its worker.
 
 ## Development with OpenSpec

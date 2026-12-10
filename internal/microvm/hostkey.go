@@ -85,7 +85,56 @@ func generateHostKey(w io.Writer) error {
 	return pem.Encode(w, block)
 }
 
+// serviceHostKey imports the previous identity only when initializing persistent storage.
+func serviceHostKey(ctx context.Context) ([]byte, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(base, "ssh-sandbox")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, errors.New("host identity directory must be owned by the service user and writable only by its owner")
+	}
+	return loadOrPublishHostKey(ctx, dir, func(w io.Writer) error {
+		legacy, err := cachePath()
+		if err != nil {
+			return err
+		}
+		old, err := os.Stat(legacy)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(info, old) {
+			for _, name := range []string{canonicalKey, pendingKey} {
+				if _, err := os.Lstat(filepath.Join(legacy, name)); os.IsNotExist(err) {
+					continue
+				} else if err != nil {
+					return err
+				}
+				key, err := stableHostKey(ctx, legacy)
+				if err != nil {
+					return fmt.Errorf("import legacy SSH host key: %w", err)
+				}
+				_, err = w.Write(key)
+				return err
+			}
+		}
+		return generateHostKey(w)
+	})
+}
+
 func stableHostKey(ctx context.Context, cache string) ([]byte, error) {
+	return loadOrPublishHostKey(ctx, cache, generateHostKey)
+}
+
+func loadOrPublishHostKey(ctx context.Context, cache string, generate func(io.Writer) error) ([]byte, error) {
 	key, err := readHostKey(filepath.Join(cache, canonicalKey), false)
 	if err == nil {
 		_, err = os.Lstat(filepath.Join(cache, pendingKey))
@@ -99,7 +148,7 @@ func stableHostKey(ctx context.Context, cache string) ([]byte, error) {
 		return nil, err
 	}
 	// Creation and pending recovery must observe the winner under the lock.
-	return publishHostKey(ctx, cache, generateHostKey)
+	return publishHostKey(ctx, cache, generate)
 }
 
 func publishHostKey(ctx context.Context, cache string, generate func(io.Writer) error) ([]byte, error) {

@@ -353,7 +353,7 @@ func testCancelIdentityLock(t *testing.T, ctx context.Context, binary, kernel, i
 			if err != nil {
 				t.Fatal(err)
 			}
-			cache := fixtureHostCache(home)
+			cache := fixtureIdentityDir(home)
 			path := filepath.Join(cache, canonicalKey)
 			key, err := os.ReadFile(path)
 			if err != nil {
@@ -595,5 +595,89 @@ func TestHostKeyEnvelope(t *testing.T) {
 	}
 	if _, err := ssh.ParsePrivateKey(got); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPersistentServiceIdentity(t *testing.T) {
+	for _, initial := range []string{"fresh", canonicalKey, pendingKey, "invalid"} {
+		t.Run(initial, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+			cache, err := cachePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var legacy bytes.Buffer
+			switch initial {
+			case canonicalKey, pendingKey:
+				if err := generateHostKey(&legacy); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(cache, initial), legacy.Bytes(), 0400); err != nil {
+					t.Fatal(err)
+				}
+				if initial == canonicalKey {
+					if err := os.Chmod(cache, 0500); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { os.Chmod(cache, 0700) })
+				}
+			case "invalid":
+				if err := os.WriteFile(filepath.Join(cache, canonicalKey), []byte("incomplete"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := serviceHostKey(t.Context()); !errors.Is(err, errInvalidHostKey) {
+					t.Fatalf("invalid migration: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(fixtureIdentityDir(home), canonicalKey)); !os.IsNotExist(err) {
+					t.Fatal("published invalid identity", err)
+				}
+				return
+			}
+			type result struct {
+				key []byte
+				err error
+			}
+			results := make(chan result, 2)
+			for range 2 {
+				go func() {
+					key, err := serviceHostKey(t.Context())
+					results <- result{key, err}
+				}()
+			}
+			a, b := <-results, <-results
+			if a.err != nil || b.err != nil || !bytes.Equal(a.key, b.key) {
+				t.Fatal("concurrent initialization disagreed", a.err, b.err)
+			}
+			if legacy.Len() != 0 {
+				retained, err := readHostKey(filepath.Join(cache, canonicalKey), false)
+				if err != nil || !bytes.Equal(legacy.Bytes(), a.key) || !bytes.Equal(retained, a.key) {
+					t.Fatal("migration changed or removed the legacy key", err)
+				}
+			}
+			if initial == "fresh" {
+				if _, err := os.Stat(filepath.Join(cache, canonicalKey)); !os.IsNotExist(err) {
+					t.Fatal("fresh key in cache", err)
+				}
+			}
+			if err := os.Rename(cache, cache+".retired"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(cache+".retired", 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cachePath(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(cache, canonicalKey), []byte("obsolete"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			again, err := serviceHostKey(t.Context())
+			if err != nil || !bytes.Equal(a.key, again) {
+				t.Fatal("cache replacement changed the active key", err)
+			}
+		})
 	}
 }

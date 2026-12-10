@@ -31,11 +31,7 @@ func PrepareInitramfs(ctx context.Context, loginKey ssh.PublicKey, account guest
 	if len(bootstrap) == 0 {
 		return nil, errors.New("guest bootstrap is not embedded; build the service with make")
 	}
-	cache, err := cachePath()
-	if err != nil {
-		return nil, err
-	}
-	hostKey, err := stableHostKey(ctx, cache)
+	hostKey, err := serviceHostKey(ctx)
 	if err != nil {
 		return nil, err
 	}
