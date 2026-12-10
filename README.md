@@ -102,6 +102,8 @@ Set these optional values under `microvm:` in your config file:
 | `memory_mib` | `512` | RAM in MiB, assigned at boot. Use `0` for automatic sizing. RAM roots reserve space for page-rounded file contents, inode and directory metadata, guest startup and writable space. The tmpfs block limit uses half the assigned RAM. ARM64 Images with unspecified page size use a conservative 64 KiB estimate. |
 | `disk_size_mib` | `1024` | Capacity in MiB of the private sparse ext4 disk. Use `0` for a RAM-backed writable root instead. |
 
+On macOS, each guest must fit Virtualization.framework’s per-VM limit. At startup, the resolved memory per guest multiplied by `--max-connections` must also fit installed physical RAM. This applies to automatic and explicit memory in both storage modes.
+
 On Linux, startup compares the total configured guest memory (`memory_mib` times `--max-connections`) with physical RAM and the tightest visible cgroup v1 or v2 hard memory limit, rounded down to MiB. Workers check their own allocation against the current ceiling again before launch. Capacity errors identify the requested allocation, ceiling and limiting source. Namespace boundaries can hide outer limits. Budget extra memory for the backend and other processes.
 
 The default login starts in `/home/shell`. If you set `username`, use that name in your SSH command. Each guest's hostname is picked from the [bundled Brazilian mythology list](internal/microvm/brazilian_mythology_names.txt), normalized for Linux and given a suffix to distinguish concurrent VMs, for example `pirarucu-2750431623`. This is the hostname you see inside the guest, not a new address to connect to.

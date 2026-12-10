@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 )
 
 const mib = 1 << 20
@@ -48,10 +47,7 @@ func (r Resources) resolve(rootfsBytes uint64, maxConnections int) (Resources, e
 	if r.MemoryMiB == 0 {
 		r.MemoryMiB = minMemory
 	}
-	if runtime.GOOS != "linux" {
-		maxConnections = 1 // Virtualization.framework reports the limit of one VM.
-	}
-	if err := validateGuestMemory(r.MemoryMiB, maxMemory, maxConnections, source); err != nil {
+	if err := validateHostMemory(r.MemoryMiB, maxMemory, maxConnections, source); err != nil {
 		return Resources{}, err
 	}
 	if r.MemoryMiB < minMemory {
