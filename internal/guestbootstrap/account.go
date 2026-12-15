@@ -10,7 +10,7 @@ import (
 	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 )
 
-func provisionGuestAccount(dir string, account guestconfig.Account) error {
+func provisionGuestFiles(dir, hostname string, account guestconfig.Account) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -35,6 +35,9 @@ func provisionGuestAccount(dir string, account guestconfig.Account) error {
 	if err := root.Chmod(home, 0750); err != nil {
 		return err
 	}
+	if err := provisionGuestNames(root, hostname); err != nil {
+		return err
+	}
 	passwd := fmt.Sprintf("%s:x:%d:%d::%s:/bin/sh", account.Username, account.UID, account.UID, account.Home())
 	if err := writeGuestRecord(root, "etc/passwd", passwd, account); err != nil {
 		return err
@@ -43,12 +46,16 @@ func provisionGuestAccount(dir string, account guestconfig.Account) error {
 }
 
 func writeGuestRecord(root *os.Root, path, record string, account guestconfig.Account) error {
+	return updateGuestFile(root, path, func(data string) string { return withGuestRecord(data, record, account) })
+}
+
+func updateGuestFile(root *os.Root, path string, update func(string) string) error {
 	var data []byte
 	info, err := root.Lstat(path)
 	switch {
 	case err == nil:
 		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return fmt.Errorf("invalid guest account file %s", path)
+			return fmt.Errorf("invalid guest file %s", path)
 		}
 		data, err = root.ReadFile(path)
 		if err != nil {
@@ -65,7 +72,7 @@ func writeGuestRecord(root *os.Root, path, record string, account guestconfig.Ac
 	if err != nil {
 		return err
 	}
-	if _, err := file.WriteString(withGuestRecord(string(data), record, account)); err != nil {
+	if _, err := file.WriteString(update(string(data))); err != nil {
 		file.Close()
 		return err
 	}

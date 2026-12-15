@@ -114,8 +114,8 @@ func TestRealGuestSessions(t *testing.T) {
 			}
 			client := svc.connect(t)
 			t.Run("loopback", func(t *testing.T) {
-				output, err := realGuestCommand(client, "set -e; ls /sys/class/net; /bin/sshvm-pty-probe loopback")
-				if err != nil || output != "lo\nL" {
+				output, err := realGuestCommand(client, "set -e; test \"$(cat /etc/hostname)\" = \"$(hostname)\"; hostname -i; getent ahostsv4 localhost | grep -q ^127; ls /sys/class/net; /bin/sshvm-pty-probe loopback")
+				if err != nil || output != "127.0.0.1\nlo\nL" {
 					t.Fatalf("guest loopback: %q, %v", output, err)
 				}
 			})
