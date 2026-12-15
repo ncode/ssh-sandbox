@@ -681,3 +681,39 @@ func TestPersistentServiceIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentityDirectoryBarriers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	dir := fixtureIdentityDir(home)
+	var flushed []string
+	flush := func(f *os.File) error {
+		flushed = append(flushed, f.Name())
+		if _, err := os.Lstat(filepath.Join(dir, canonicalKey)); !os.IsNotExist(err) {
+			t.Fatal("key visible during directory setup", err)
+		}
+		if f.Name() == home {
+			return syscall.EIO
+		}
+		return f.Sync()
+	}
+	for range 2 {
+		flushed = nil
+		if _, err := serviceHostKeyWithSync(t.Context(), flush); !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), home) {
+			t.Fatalf("directory sync failure = %v", err)
+		}
+		if len(flushed) < 2 || flushed[0] != filepath.Dir(dir) || flushed[len(flushed)-1] != home {
+			t.Fatalf("directory barriers = %v", flushed)
+		}
+	}
+	key, err := serviceHostKey(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := serviceHostKeyWithSync(t.Context(), flush)
+	if err != nil || !bytes.Equal(key, again) {
+		t.Fatal("warm reuse required directory setup", err)
+	}
+}
