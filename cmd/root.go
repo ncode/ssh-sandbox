@@ -112,9 +112,13 @@ func defaultConfigPath(home string) (string, error) {
 		base := filepath.Join(home, name)
 		for _, ext := range viper.SupportedExts {
 			path := base + "." + ext
-			info, err := os.Stat(path)
+			info, err := os.Lstat(path)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
+			}
+			// Only an absent entry permits fallback. A broken link is a discovery error.
+			if err == nil && info.Mode()&os.ModeSymlink != 0 {
+				info, err = os.Stat(path)
 			}
 			if err != nil {
 				return "", fmt.Errorf("discover configuration: %w", err)

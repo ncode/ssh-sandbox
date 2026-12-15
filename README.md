@@ -137,7 +137,9 @@ The Linux backend attaches the cached OCI archive read-only, creates private ext
 
 ## Upgrades and rollbacks
 
-When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. On first use the new release imports the validated legacy cache key into persistent storage, retaining the original for rollback. A new installation generates its key in persistent storage. Before rolling back after cache removal, a new installation, or a key rotation, provision the current private key at the older release’s canonical cache path with service-account ownership and mode 0600. Verify the trusted fingerprint before resuming service.
+When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. A dangling configuration symlink stops discovery. Repair or remove the link, or select a file explicitly with `--config`.
+
+On first use the new release imports the validated legacy cache key into persistent storage, retaining the original for rollback. A new installation generates its key in persistent storage. Before rolling back after cache removal, a new installation, or a key rotation, provision the current private key at the older release’s canonical cache path with service-account ownership and mode 0600. Verify the trusted fingerprint before resuming service.
 
 The daemon launches a worker from its installed executable for each connection. The worker arguments and inherited file descriptors can change between releases. Use this order for both an upgrade and a rollback.
 

@@ -124,7 +124,7 @@ func TestServeCLIHelper(t *testing.T) {
 }
 
 func TestDefaultConfigDiagnostics(t *testing.T) {
-	for _, scenario := range []string{"absent", "priority", "legacy only", "new before legacy", "malformed", "unreadable first", "unsearchable home", "inaccessible symlink target", "symlink loop", "supported symlink", "directory candidate", "explicit bypass", "explicit fifo", "discovered fifo", "unsupported extension"} {
+	for _, scenario := range []string{"absent", "priority", "legacy only", "new before legacy", "malformed", "unreadable first", "unsearchable home", "inaccessible symlink target", "symlink loop", "dangling link", "removed link", "explicit with dangling link", "supported symlink", "directory candidate", "explicit bypass", "explicit fifo", "discovered fifo", "unsupported extension"} {
 		t.Run(scenario, func(t *testing.T) {
 			home := t.TempDir()
 			base := filepath.Join(home, ".ssh-sandbox")
@@ -155,7 +155,7 @@ func TestDefaultConfigDiagnostics(t *testing.T) {
 			const yamlConfig = "microvm:\n  kernel:\n    path: selected-yaml-kernel\n"
 			args := []string{"serve"}
 			var want, cause string
-			if scenario != "absent" && scenario != "legacy only" {
+			if scenario != "absent" && scenario != "legacy only" && scenario != "dangling link" {
 				write(second, yamlConfig)
 			}
 			switch scenario {
@@ -193,10 +193,25 @@ func TestDefaultConfigDiagnostics(t *testing.T) {
 			case "symlink loop":
 				link(first, first)
 				want, cause = first, "too many levels"
+			case "dangling link", "removed link", "explicit with dangling link":
+				legacy := filepath.Join(home, ".ssh-container-on-demand.json")
+				write(legacy, jsonConfig)
+				link("missing.json", first)
+				want, cause = first, "no such file"
+				if scenario == "removed link" {
+					if err := os.Remove(first); err != nil {
+						t.Fatal(err)
+					}
+					want, cause = "selected-yaml-kernel", "microvm.kernel.path"
+				}
+				if scenario == "explicit with dangling link" {
+					args = []string{"--config", legacy, "serve"}
+					want, cause = "selected-json-kernel", "microvm.kernel.path"
+				}
 			case "supported symlink":
 				file := filepath.Join(home, "config")
-				write(file, jsonConfig)
 				link(file, first)
+				write(file, jsonConfig)
 				want, cause = "selected-json-kernel", "microvm.kernel.path"
 			case "directory candidate":
 				if err := os.Mkdir(first, 0700); err != nil {
