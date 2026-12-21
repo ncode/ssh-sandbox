@@ -47,8 +47,8 @@ sequenceDiagram
     participant G as Linux guest
 
     Note over S,W: 1. Server startup
-    S->>A: Check previously resolved digest pin
-    opt Tag or missing pinned archive
+    S->>A: Check cached resolution for a pin or offline tag
+    opt Online tag or missing pinned archive
         S->>R: Resolve image for host architecture
     end
     alt Cache miss
@@ -68,7 +68,7 @@ sequenceDiagram
     S->>W: Wait on Unix socket
     W->>G: Connect to SSH on vsock port 22
     Note over C,G: Relay SSH end to end over TCP, Unix socket and vsock
-    G->>G: Authenticate and start<br/>a non-root shell
+    G->>G: Authenticate, apply optional dotfiles<br/>and start a non-root shell
 
     Note over C,G: 3. Teardown
     C-->>S: Disconnect
@@ -87,7 +87,7 @@ The service keeps one completed root filesystem archive per resolved image diges
 
 1. Locate the cache for the account running the service. On macOS it is `$HOME/Library/Caches/ssh-container-on-demand`. On Linux it is `${XDG_CACHE_HOME:-$HOME/.cache}/ssh-container-on-demand`. Use the home and environment of the service account.
 2. Record the platform image digests used by current deployments and any versions you intend to roll back to. The startup log prints the resolved digest when preparing or reusing an image. A tag can move, and a multi-platform index digest can differ from its selected image digest.
-3. Drain connections, stop every service sharing that cache, and wait for its workers to exit. For each confirmed retired digest, identify the individual regular file. For example, an image logged as `sha256:<hex>` uses `rootfs-v3-sha256-<hex>.tar`. Remove only that exact file. The small `pin-v1-linux-*` symlinks record resolved pins and retain no archive data. They can stay in place when pruning. Leave archives with unknown provenance in place.
+3. Drain connections, stop every service sharing that cache, and wait for its workers to exit. For each confirmed retired digest, identify the individual regular file. For example, an image logged as `sha256:<hex>` uses `rootfs-v3-sha256-<hex>.tar`. Remove only that exact file. The small `pin-v1-linux-*` and `tag-v1-linux-*` symlinks record resolved pins and tags and retain no archive data. They can stay in place when pruning. Leave archives with unknown provenance in place.
 4. Preserve `ssh_host_ed25519_key`, `.host-key.lock`, `.ssh_host_ed25519_key.pending` and all export staging entries. Restart the services. Selecting a pruned digest again requires registry access and rebuilds its archive. Clients continue to use the same SSH host key.
 
 ## Configuration
@@ -98,6 +98,9 @@ Set these optional values under `microvm:` in your config file:
 | --- | --- | --- |
 | `username` | `shell` | SSH login name and writable home directory (`/home/<username>`). |
 | `uid` | `1000` | Non-root UID and primary GID. The guest provisions matching `/etc/passwd` and `/etc/group` entries. |
+| `shell` | `/bin/sh` | Absolute login shell path in the image. Both this shell and `/bin/sh` must pass readiness. SSH commands still run through `/bin/sh -c`. |
+| `offline` | `false` | Use only verified local image and Git records. See [offline startup](#offline-startup). |
+| `dotfiles` | omitted | Optional [home directory setup](#dotfiles) shared by sessions in a VM. |
 | `cpus` | `1` | vCPUs per VM. |
 | `memory_mib` | `512` | RAM in MiB, assigned at boot. Use `0` for automatic sizing. RAM roots reserve space for page-rounded file contents, inode and directory metadata, guest startup and writable space. The tmpfs block limit uses half the assigned RAM. ARM64 Images with unspecified page size use a conservative 64 KiB estimate. |
 | `disk_size_mib` | `1024` | Capacity in MiB of the private sparse ext4 disk. Use `0` for a RAM-backed writable root instead. |
@@ -108,13 +111,44 @@ On Linux, startup compares the total configured guest memory (`memory_mib` times
 
 The default login starts in `/home/shell`. If you set `username`, use that name in your SSH command. Each guest's hostname is picked from the [bundled Brazilian mythology list](internal/microvm/brazilian_mythology_names.txt), normalized for Linux and given a suffix to distinguish concurrent VMs, for example `pirarucu-2750431623`. The guest writes that name to `/etc/hostname` and maps it and `localhost` to `127.0.0.1` in its private `/etc/hosts`. Other aliases and IPv6 records remain available. Both files must be absent or regular files of at most 1 MiB. On Debian, use `getent -A ahostsv4 localhost` to check IPv4 resolution. The default address configuration filter can exclude loopback-only guests.
 
-A digest-pinned image can restart offline after its first successful online preparation with this release. The cache records the selected Linux platform manifest for that repository, pin and architecture. Mutable tags still require registry access at every startup. An older archive without a resolution record needs one online lookup. A read-only cache must already contain the record for offline use. The service validates the archive before listening in both storage modes.
+A digest-pinned image can restart offline after its first successful online preparation with this release. The cache records the selected Linux platform manifest for that repository, pin and architecture. By default, mutable tags require registry access at each startup. Explicit offline mode permits cached tag resolutions. An older archive without a resolution record needs one online lookup. A read-only cache must already contain the record for offline use. The service validates the archive before listening in both storage modes.
 
 Cold OCI preparation allows up to 200,000 index entries and 256 MiB of accounted metadata, including temporary layer overlap. Relative symlinks that traverse above the guest root produce an image preparation error. In a shared cache, simultaneous starts for the same digest share one export. Different digests can export concurrently. Writable cache preparation reclaims interrupted versioned exports, including exports of other digests. Older `.export-*` directories have no ownership lease. To reclaim one, stop all service processes that use that cache, verify the individual directory, its owner and its contents, and remove only that confirmed staging directory. The first start with this exporter rebuilds older cached archives by image digest.
 
 A disk must be at least the flattened archive size plus 128 MiB and no larger than 64 GiB. The service also checks that ext4 can supply the file slots and blocks the image needs. Increase `disk_size_mib` if startup reports insufficient capacity. Automatic memory sizing happens only before boot. With a RAM-backed root, it increases the allocation for larger images.
 
 `serve` listens on `127.0.0.1:2222` by default. Set `--listen` to change it, `--max-connections` to change the maximum number of concurrent guests (default `2`), or `--boot-timeout` to change how long it waits for guest SSH (default `30s`). Excess TCP connections are closed. After the guest SSH server accepts a connection, the client has 30 seconds to authenticate. Authenticated connections can remain idle. Because a VM boots before the client's SSH key is checked, don't expose the listener directly to untrusted clients.
+
+## Dotfiles
+
+Choose one source under `microvm.dotfiles`. For local files use `directory: /absolute/path/to/dotfiles`. For Git use a credential-free HTTPS or SSH URL.
+
+```yaml
+microvm:
+  dotfiles:
+    repository: https://example.com/dotfiles.git
+    ref: main
+    cache: true
+    install: setup.sh
+    timeout: 30s
+```
+
+The host uses go-git at service startup. Omit `ref` for the default branch, select a branch or tag, or pin a reviewed full commit ID. Qualify ambiguous names with `refs/heads/` or `refs/tags/`. A server may decline to provide an unadvertised commit. Private HTTPS uses the service account’s noninteractive Git credential helper through `git credential fill`. For SSH use `ssh://git@example.com/owner/dotfiles.git`, a running agent with the key loaded, and a verified known-hosts entry. HTTPS redirects are disabled. Keep passwords and tokens out of URLs.
+
+**Every authenticated guest can read the selected files.** Use a dedicated source. Local directories include untracked files and the contents of checked-out submodules, which may contain secrets. Git sources skip submodule entries. A login profile can execute code even without an installer. A mutable ref lets upstream changes affect future guests after restart. Each guest receives a private copy and discards edits on disconnect.
+
+- Omit `install` to copy into the home directory. Matching regular files are replaced. Conflicting types and destination symlinks fail setup.
+- With `install`, the guest creates a fresh `~/.dotfiles` and runs the named regular file with `/bin/sh` there as the guest account. An existing staging path fails setup. The script handles installation, has no interactive input or external network, and must use tools already in the image. Output is discarded.
+- Setup runs once after authentication, before the first shell or command. Concurrent sessions wait. Failure blocks that VM’s sessions. Installer timeout (default `30s`) discards the VM.
+- Snapshots allow 10,000 entries and 32 MiB of file contents. Git ref advertisements are limited to 4 MiB. Git transfer and decoded object budgets are each 64 MiB with at most 50,000 objects. Git metadata is excluded at every depth. Submodules and LFS objects are not downloaded. Keep relative symlink targets inside the snapshot. Special files and privileged bits fail preparation.
+
+Git snapshots are private to the service account under `~/Library/Caches/ssh-sandbox-dotfiles-v1` on macOS and `${XDG_CACHE_HOME:-$HOME/.cache}/ssh-sandbox-dotfiles-v1` on Linux. Set `cache: false` to bypass persistent reads and writes. Existing data remains. To clear it, stop all services sharing that cache, verify the directory and remove only that dedicated dotfiles tree. Local sources are reread on every startup.
+
+## Offline startup
+
+Prepare the selected image and Git source online first. Set `microvm.offline: true` and restart to skip registry, Git and credential lookups. Missing or invalid records fail locally. Git caching must be enabled for an offline repository. A local directory must remain readable.
+
+Online starts check mutable refs and propagate refresh failures. Valid digest pins and cached exact Git commits can skip remote lookup. A read-only image cache can serve an online tag hit without recording a changed mapping. Check startup warnings before disconnecting. Offline mode uses the last matching saved resolutions, which can be stale. Image and Git updates publish independently, so a failed Git refresh can leave a newer image with older dotfiles. Pin both revisions for repeatable restarts.
 
 ## Quick start on Linux
 

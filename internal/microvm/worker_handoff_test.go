@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ncode/ssh-sandbox/internal/dotfiles"
 )
 
 func TestWorkerHandoffFrame(t *testing.T) {
@@ -123,7 +125,7 @@ func TestHandoffProcess(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer kernel.Close()
-			configured, err := NewServer(t.Context(), server.image, kernel, boot, Resources{CPUs: 1, MemoryMiB: 768}, 1, 8*time.Second)
+			configured, err := NewServer(t.Context(), server.image, kernel, boot, dotfiles.Snapshot{}, Resources{CPUs: 1, MemoryMiB: 768}, 1, 8*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}

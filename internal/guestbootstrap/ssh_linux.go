@@ -43,6 +43,16 @@ func serveSSH(account guestconfig.Account) error {
 		return err
 	}
 	defer listener.Close()
+	var setup *guestSetup
+	if account.SetupTimeout > 0 {
+		setup = &guestSetup{run: func(ctx context.Context) error {
+			err := setupHome(ctx, account)
+			if errors.Is(err, context.DeadlineExceeded) {
+				listener.Close()
+			}
+			return err
+		}}
+	}
 	srv := &server.Server{
 		HostSigners: []server.Signer{signer},
 		PublicKeyHandler: func(ctx server.Context, provided server.PublicKey) bool {
@@ -50,7 +60,7 @@ func serveSSH(account guestconfig.Account) error {
 		},
 		ChannelHandlers: map[string]server.ChannelHandler{
 			"session": func(_ *server.Server, _ *ssh.ServerConn, ch ssh.NewChannel, parent server.Context) {
-				handleSessionChannel(parent, ch, account)
+				handleSessionChannel(parent, ch, account, setup)
 			},
 		},
 	}
@@ -121,7 +131,7 @@ func allocateTerminal(payload []byte) (*guestTerminal, error) {
 	return t, nil
 }
 
-func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account guestconfig.Account) {
+func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account guestconfig.Account, setup *guestSetup) {
 	session, requests, err := ch.Accept()
 	if err != nil {
 		return
@@ -129,6 +139,10 @@ func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account gue
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var term *guestTerminal
+	resize := func(payload []byte) bool {
+		var size terminalWindow
+		return term != nil && ssh.Unmarshal(payload, &size) == nil && term.resize(size) == nil
+	}
 	started := false
 	defer func() {
 		if !started && term != nil {
@@ -144,30 +158,38 @@ func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account gue
 				ok = err == nil
 			}
 		case "window-change":
-			var size terminalWindow
-			ok = term != nil && ssh.Unmarshal(req.Payload, &size) == nil && term.resize(size) == nil
+			ok = resize(req.Payload)
 		case "shell", "exec":
 			if started {
 				break
 			}
+			shell := account.LoginShell()
 			args := []string{"-l"}
 			if req.Type == "exec" {
 				var command struct{ Value string }
 				if ssh.Unmarshal(req.Payload, &command) != nil {
 					break
 				}
+				shell = "/bin/sh"
 				args = []string{"-c", command.Value}
 			} else if len(req.Payload) != 0 {
 				break
 			}
-			cmd := guestShell(context.Background(), account, args...)
+			pending, err := setup.wait(parent, requests, resize)
+			if err != nil {
+				pending.reply(req, false)
+				session.Close()
+				return
+			}
+			cmd := guestShell(context.Background(), account, shell, args...)
 			var input sync.WaitGroup
 			wait, err := startSession(ctx, session, cmd, term, &input)
 			if err != nil {
-				break
+				pending.reply(req, false)
+				continue
 			}
 			started = true
-			req.Reply(true, nil)
+			pending.reply(req, true)
 			go finishSession(session, wait, &input)
 			continue
 		}
@@ -175,8 +197,8 @@ func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account gue
 	}
 }
 
-func guestShell(ctx context.Context, account guestconfig.Account, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
+func guestShell(ctx context.Context, account guestconfig.Account, shell string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, shell, args...)
 	cmd.Dir = account.Home()
 	cmd.Env = []string{"HOME=" + cmd.Dir, "USER=" + account.Username, "LOGNAME=" + account.Username, "PATH=/usr/local/bin:/usr/bin:/bin"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{

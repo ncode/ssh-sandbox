@@ -34,9 +34,9 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/ncode/ssh-sandbox/internal/dotfiles"
 	"github.com/ncode/ssh-sandbox/internal/proxy"
+	"golang.org/x/sys/unix"
 )
 
 const WorkerCommand = "_microvm-worker"
@@ -65,7 +65,7 @@ func ValidateAdmission(maxConnections int, bootTimeout time.Duration) error {
 }
 
 // NewServer validates the shared root filesystem and resolves the worker executable before serving.
-func NewServer(ctx context.Context, image, kernel, initrd *os.File, resources Resources, maxConnections int, bootTimeout time.Duration) (*Server, error) {
+func NewServer(ctx context.Context, image, kernel, initrd *os.File, payload dotfiles.Snapshot, resources Resources, maxConnections int, bootTimeout time.Duration) (*Server, error) {
 	if image == nil {
 		return nil, errors.New("cached root filesystem path is empty")
 	}
@@ -85,11 +85,13 @@ func NewServer(ctx context.Context, image, kernel, initrd *os.File, resources Re
 		if err != nil {
 			return nil, err
 		}
+		plan.addSnapshot(payload, page)
 		resources, err = plan.resolve(resources, size, maxConnections)
 		if err != nil {
 			return nil, err
 		}
 	} else {
+		resources.bootBytes = snapshotMemory(payload)
 		resources, err = resources.resolve(size, maxConnections)
 		if err != nil {
 			return nil, err
@@ -97,6 +99,9 @@ func NewServer(ctx context.Context, image, kernel, initrd *os.File, resources Re
 		plan, err := planRootDisk(ctx, image, resources.DiskSizeMiB)
 		if err != nil {
 			return nil, fmt.Errorf("plan writable root disk: %w", err)
+		}
+		if err := plan.addSnapshot(payload, resources.DiskSizeMiB); err != nil {
+			return nil, err
 		}
 		if err := plan.validate(ctx, resources.DiskSizeMiB); err != nil {
 			return nil, err

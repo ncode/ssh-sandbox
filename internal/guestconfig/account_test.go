@@ -31,3 +31,20 @@ func TestAccountValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestLoginShell(t *testing.T) {
+	a := Account{Username: "shell", UID: 1000}
+	if a.LoginShell() != "/bin/sh" {
+		t.Fatal(a)
+	}
+	for _, s := range []string{"sh", "/", "/bin/../sh", "/bin/sh:bad", "/bin/sh\nroot"} {
+		a.Shell = s
+		if a.Validate() == nil {
+			t.Errorf("accepted %q", s)
+		}
+	}
+	a.Shell = "/bin/zsh"
+	if a.Validate() != nil || a.LoginShell() != a.Shell {
+		t.Fatal(a)
+	}
+}

@@ -41,7 +41,7 @@ import (
 )
 
 // PrepareOCI resolves an OCI image and caches its flattened root filesystem.
-func PrepareOCI(ctx context.Context, reference string) (string, error) {
+func PrepareOCI(ctx context.Context, reference string, offline bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	ref, err := name.ParseReference(reference)
@@ -52,9 +52,12 @@ func PrepareOCI(ctx context.Context, reference string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var record string
-	if pin, ok := ref.(name.Digest); ok {
+	pin, pinned := ref.(name.Digest)
+	record := filepath.Join(cache, fmt.Sprintf("tag-v1-linux-%s-%x", runtime.GOARCH, sha256.Sum256([]byte(ref.Name()))))
+	if pinned {
 		record = pinRecordPath(cache, pin, runtime.GOARCH)
+	}
+	if offline || pinned {
 		selected, err := readPinnedDigest(record)
 		switch {
 		case err == nil:
@@ -65,6 +68,9 @@ func PrepareOCI(ctx context.Context, reference string) (string, error) {
 		case !errors.Is(err, os.ErrNotExist):
 			return "", fmt.Errorf("read cached OCI pin: %w", err)
 		}
+	}
+	if offline {
+		return "", errors.New("offline OCI mapping or archive missing")
 	}
 	img, err := resolveOCIImage(ctx, ref)
 	if err != nil {
@@ -78,7 +84,14 @@ func PrepareOCI(ctx context.Context, reference string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if record != "" {
+	if !pinned {
+		if err := publishTag(ctx, record, digest); err != nil {
+			if !readOnlyCache(err) || errors.Is(err, errSyncTag) {
+				return "", err
+			}
+			log.Print("read-only cache: offline OCI tag mapping was not updated")
+		}
+	} else {
 		if err := publishPinnedDigest(record, digest); err != nil {
 			return "", fmt.Errorf("record resolved OCI pin: %w", err)
 		}
@@ -108,6 +121,44 @@ func readPinnedDigest(record string) (v1.Hash, error) {
 	return digest, nil
 }
 
+var errSyncTag = errors.New("sync OCI tag directory")
+
+func publishTag(ctx context.Context, record string, digest v1.Hash) error {
+	current, err := readPinnedDigest(record)
+	if err == nil && current == digest {
+		return nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// A cache hit may only have passed the size check. Keep the old tag on malformed input.
+	archive, err := os.OpenFile(filepath.Join(filepath.Dir(record), archiveName(digest)), os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	if _, err := readFinalArchive(ctx, archive); err != nil {
+		return fmt.Errorf("validate OCI tag archive: %w", err)
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(record), ".tag-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dir)
+	link := filepath.Join(dir, "record")
+	if err := os.Symlink(archiveName(digest), link); err != nil {
+		return err
+	}
+	defer os.Remove(link)
+	if err := os.Rename(link, record); err != nil {
+		return err
+	}
+	if err := syncRecordDir(record); err != nil {
+		return errors.Join(errSyncTag, err)
+	}
+	return nil
+}
+
 func publishPinnedDigest(record string, digest v1.Hash) error {
 	// Symlink creation publishes a complete mapping without retaining archive blocks.
 	err := os.Symlink(archiveName(digest), record)
@@ -128,6 +179,10 @@ func publishPinnedDigest(record string, digest v1.Hash) error {
 	if err != nil {
 		return err
 	}
+	return syncRecordDir(record)
+}
+
+func syncRecordDir(record string) error {
 	dir, err := os.Open(filepath.Dir(record))
 	if err != nil {
 		return err

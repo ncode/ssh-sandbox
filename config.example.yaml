@@ -8,3 +8,13 @@ microvm:
   cpus: 1
   memory_mib: 512     # 0 chooses memory based on the image and disk mode.
   disk_size_mib: 1024 # 0 keeps the writable root in RAM.
+  # shell: /bin/sh
+  # offline: false  # Prepare both sources online before disconnecting.
+  # dotfiles:
+  #   # Local sources include untracked files and populated submodules.
+  #   directory: /absolute/path/to/dotfiles  # Or use repository below.
+  #   repository: https://example.com/dotfiles.git
+  #   ref: main
+  #   cache: true
+  #   install: setup.sh  # Omit to copy directly into the home directory.
+  #   timeout: 30s

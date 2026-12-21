@@ -38,7 +38,7 @@ func provisionGuestFiles(dir, hostname string, account guestconfig.Account) erro
 	if err := provisionGuestNames(root, hostname); err != nil {
 		return err
 	}
-	passwd := fmt.Sprintf("%s:x:%d:%d::%s:/bin/sh", account.Username, account.UID, account.UID, account.Home())
+	passwd := fmt.Sprintf("%s:x:%d:%d::%s:%s", account.Username, account.UID, account.UID, account.Home(), account.LoginShell())
 	if err := writeGuestRecord(root, "etc/passwd", passwd, account); err != nil {
 		return err
 	}
