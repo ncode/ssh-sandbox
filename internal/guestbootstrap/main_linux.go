@@ -269,7 +269,7 @@ func prepareGuest(account guestconfig.Account, serial *os.File) error {
 			return fmt.Errorf("mount guest /%s: %w", fs.name, err)
 		}
 	}
-	if err := provisionGuestAccount(guestRoot, account); err != nil {
+	if err := provisionGuestFiles(guestRoot, hostname, account); err != nil {
 		return err
 	}
 	if err := verifyLoginShell(account); err != nil {

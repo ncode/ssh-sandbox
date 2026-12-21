@@ -114,8 +114,8 @@ func TestRealGuestSessions(t *testing.T) {
 			}
 			client := svc.connect(t)
 			t.Run("loopback", func(t *testing.T) {
-				output, err := realGuestCommand(client, "set -e; ls /sys/class/net; /bin/sshvm-pty-probe loopback")
-				if err != nil || output != "lo\nL" {
+				output, err := realGuestCommand(client, "set -e; test \"$(cat /etc/hostname)\" = \"$(hostname)\"; hostname -i; getent ahostsv4 localhost | grep -q ^127; ls /sys/class/net; /bin/sshvm-pty-probe loopback")
+				if err != nil || output != "127.0.0.1\nlo\nL" {
 					t.Fatalf("guest loopback: %q, %v", output, err)
 				}
 			})
@@ -238,20 +238,13 @@ cat /dev/stdin > /dev/stderr`)
 				t.Fatal(err)
 			}
 			reaped := time.Since(started)
-			replacement, err := net.DialTimeout("tcp", s.address, time.Until(deadline))
+			replacement, err := dialReplacement(s.address, deadline)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer replacement.Close()
-			replacement.SetReadDeadline(deadline)
-			// A guest banner proves the server admitted the replacement before the deadline.
-			var prefix [4]byte
-			if _, err := io.ReadFull(replacement, prefix[:]); err != nil || string(prefix[:]) != "SSH-" {
-				t.Fatalf("replacement guest banner %q: %v", prefix, err)
-			}
 			t.Logf("released worker, native VM and state in %s; replacement banner in %s",
 				reaped.Round(time.Millisecond), time.Since(started).Round(time.Millisecond))
-			s.authenticate(t, &readerConn{Conn: replacement, reader: io.MultiReader(bytes.NewReader(prefix[:]), replacement)})
+			s.authenticate(t, replacement)
 			if out, err := realGuestCommand(healthy, "echo alive"); err != nil || out != "alive" {
 				t.Fatalf("healthy transport: %s %v", out, err)
 			}
@@ -609,6 +602,13 @@ func fixtureHostCache(home string) string {
 	return filepath.Join(cache, "ssh-container-on-demand")
 }
 
+func fixtureIdentityDir(home string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Application Support", "ssh-sandbox")
+	}
+	return filepath.Join(home, ".config", "ssh-sandbox")
+}
+
 func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, image string) {
 	home := t.TempDir()
 	cache := fixtureHostCache(home)
@@ -632,7 +632,8 @@ func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, ima
 			t.Fatal(err)
 		}
 	})
-	lock := filepath.Join(cache, ".host-key.lock")
+	identity := fixtureIdentityDir(home)
+	lock := filepath.Join(identity, ".host-key.lock")
 	if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -651,6 +652,11 @@ func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, ima
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { os.Chmod(cache, 0700) })
+			if err := os.Chmod(identity, 0500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(identity, 0700) })
+			keysBefore := cacheSnapshot(t, identity)
 			before := cacheSnapshot(t, cache)
 			t.Run("serve", func(t *testing.T) {
 				svc, err := launchService(t, ctx, binary, kernel, image, home, 0, 768, 1)
@@ -660,7 +666,7 @@ func testReadOnlyIdentity(t *testing.T, ctx context.Context, binary, kernel, ima
 				svc.sshConfig.HostKeyCallback = expected
 				svc.connect(t)
 			})
-			if !maps.Equal(before, cacheSnapshot(t, cache)) {
+			if !maps.Equal(keysBefore, cacheSnapshot(t, identity)) || !maps.Equal(before, cacheSnapshot(t, cache)) {
 				t.Fatal("starting with a warm cache changed its entries")
 			}
 		})
@@ -694,7 +700,7 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, binary, "--config", config, "serve", "--listen", "127.0.0.1:0", "--boot-timeout", "90s", "--max-connections", strconv.Itoa(slots))
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CACHE_HOME="+cache, "TMPDIR="+scratch, "DOCKER_CONFIG="+home)
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "TMPDIR="+scratch, "DOCKER_CONFIG="+home)
 	cmd.Stdout, cmd.Stderr = logs, logs
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
@@ -736,7 +742,7 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		}
 		for _, line := range strings.Split(string(logs), "\n") {
 			if _, addr, ok := strings.Cut(line, "listening for SSH connections on "); ok {
-				host, err := os.ReadFile(filepath.Join(hostDir, canonicalKey))
+				host, err := os.ReadFile(filepath.Join(fixtureIdentityDir(home), canonicalKey))
 				if err != nil {
 					return nil, err
 				}
@@ -774,6 +780,63 @@ func guestTestSigner(t *testing.T) ssh.Signer {
 		t.Fatal(err)
 	}
 	return user
+}
+
+// Worker state can disappear just before Serve releases the connection slot.
+func dialReplacement(address string, deadline time.Time) (net.Conn, error) {
+	dialer := net.Dialer{Deadline: deadline}
+	for time.Now().Before(deadline) {
+		conn, err := dialer.Dial("tcp", address)
+		if err != nil {
+			return nil, err
+		}
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		reader := bufio.NewReader(conn)
+		prefix, err := reader.Peek(4)
+		if err == nil && string(prefix) == "SSH-" {
+			return &readerConn{Conn: conn, reader: reader}, nil
+		}
+		conn.Close()
+		if len(prefix) != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+			return nil, fmt.Errorf("replacement guest banner %q: %v", prefix, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil, errors.New("replacement guest was not admitted before the teardown deadline")
+}
+
+func TestDialReplacement(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for _, banner := range []string{"", "SSH-test\r\n", "SS"} {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			io.WriteString(c, banner)
+			c.Close()
+		}
+	}()
+	addr := l.Addr().String()
+	deadline := time.Now().Add(3 * time.Second)
+	c, err := dialReplacement(addr, deadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || line != "SSH-test\r\n" {
+		t.Fatalf("banner %q: %v", line, err)
+	}
+	if _, err := dialReplacement(addr, deadline); err == nil || !strings.Contains(err.Error(), "replacement guest banner") {
+		t.Fatalf("partial banner: %v", err)
+	}
 }
 
 func (s *packagedService) connect(t *testing.T) *ssh.Client {
@@ -859,7 +922,7 @@ func TestPrivateAcceptanceFixture(t *testing.T) {
 	t.Setenv("DOCKER_CONFIG", config)
 	configPath := filepath.Join(config, "config.json")
 	writeFixtureJSON(t, configPath, map[string]any{"auths": map[string]any{}})
-	if _, err := resolveOCIImage(t.Context(), ref.Name()); err == nil {
+	if _, err := resolveOCIImage(t.Context(), ref); err == nil {
 		t.Fatal("private base accepted without credentials")
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte("reader:" + password))
@@ -871,7 +934,11 @@ func TestPrivateAcceptanceFixture(t *testing.T) {
 
 func realGuestImage(t *testing.T, ctx context.Context, reference, scratch string) string {
 	t.Helper()
-	image, err := resolveOCIImage(ctx, reference)
+	ref, err := name.ParseReference(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := resolveOCIImage(ctx, ref)
 	if err != nil {
 		t.Fatalf("load VM_IMAGE: %v", err)
 	}

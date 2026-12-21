@@ -58,6 +58,10 @@ func hostResourceLimits() (minCPU, maxCPU, minMemory, maxMemory uint64, source s
 	return 1, uint64(min(runtime.NumCPU(), 255)), 512, capacity / mib, source, nil
 }
 
+func validateHostMemory(memory, ceiling uint64, slots int, source string) error {
+	return validateGuestMemory(memory, ceiling, slots, source)
+}
+
 func dialGuestSSH(ctx context.Context, dialer *net.Dialer, socket string) (net.Conn, error) {
 	return dialCloudVSock(ctx, dialer, socket)
 }

@@ -106,6 +106,53 @@ func TestPVHLoadExtents(t *testing.T) {
 	}
 }
 
+// ARM64 Image header, PE signature and COFF header, one section and its data.
+func arm64EFIImage() []byte {
+	data := make([]byte, 256)
+	copy(data, "MZ")
+	copy(data[56:], "ARM\x64")
+	binary.LittleEndian.PutUint32(data[60:], 64)
+	copy(data[64:], "PE\x00\x00")
+	binary.LittleEndian.PutUint16(data[68:], 0xaa64)
+	binary.LittleEndian.PutUint16(data[70:], 1)
+	copy(data[88:], ".text")
+	binary.LittleEndian.PutUint32(data[96:], 4096) // virtual size includes BSS
+	binary.LittleEndian.PutUint32(data[104:], 128)
+	binary.LittleEndian.PutUint32(data[108:], 128)
+	return data
+}
+
+func TestARM64KernelSections(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		size          int
+		legacy, valid bool
+	}{
+		{"header only", 64, true, false}, {"exact EOF", 256, false, true}, {"truncated data", 255, false, false}, {"truncated section table", 100, false, false},
+		{"legacy without EFI", 128, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := arm64EFIImage()[:tc.size]
+			if tc.legacy {
+				clear(data[:2])
+				clear(data[60:64])
+			}
+			path := filepath.Join(t.TempDir(), "Image")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err := validateKernel(f, false); (err == nil) != tc.valid {
+				t.Fatalf("validate kernel = %v, want valid %t", err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestPackagedKernelPreflight(t *testing.T) {
 	binary, kernel := os.Getenv("SSHVM_TEST_BINARY"), os.Getenv("SSHVM_TEST_KERNEL")
 	if binary == "" {
@@ -136,9 +183,8 @@ func TestPackagedKernelPreflight(t *testing.T) {
 		})
 	}
 	partial := filepath.Join(dir, "partial")
-	data := make([]byte, 64)
-	copy(data[56:], "ARM\x64")
-	want := "payload"
+	data := arm64EFIImage()[:200]
+	want := "section"
 	if runtime.GOARCH == "amd64" {
 		data = loadFixture(t, elf.Prog64{}, false, true)
 		want = "invalid PVH load extent"

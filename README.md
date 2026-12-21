@@ -47,12 +47,15 @@ sequenceDiagram
     participant G as Linux guest
 
     Note over S,W: 1. Server startup
-    S->>R: Resolve image for host architecture
+    S->>A: Check previously resolved digest pin
+    opt Tag or missing pinned archive
+        S->>R: Resolve image for host architecture
+    end
     alt Cache miss
         S->>R: Fetch OCI layers
         S->>A: Cache rootfs by digest
     end
-    S->>A: Load or create SSH host key
+    S->>S: Load or create persistent SSH host key
     S->>S: Prepare initramfs<br/>Listen for TCP
 
     Note over C,G: 2. Each admitted connection
@@ -73,8 +76,8 @@ sequenceDiagram
     W->>W: Delete VM state and disk
 ```
 
-- **Shared across guests:** `serve` resolves the image at startup and reuses a flattened archive by digest. The archive (limited to 1 GiB) and the stable SSH host key are stored in the user's cache directory. Each server keeps the validated kernel open until shutdown. Replace the configured path atomically and restart the service to select a new kernel. Each server prepares its initramfs in an unlinked file and passes a read-only descriptor to its workers. The operating system releases it when its last user exits. Older releases could leave named `sshvm-initramfs-*.cpio` files in the temporary directory. Remove an old file individually after confirming the server that created it and its workers have stopped. Keep the cached host key for subsequent logins.
-- **Host-key recovery:** The cache keeps a private `ssh_host_ed25519_key` and a stable `.host-key.lock`. A fully prepared read-only cache can reuse its canonical key when the pending name is absent, with or without an existing lock. On restart, a valid unpublished `.ssh_host_ed25519_key.pending` is promoted if the canonical key is absent. A partial candidate is regenerated. Stop all publishers before rotating the canonical key. When upgrading, inspect legacy `.host-key-*` entries individually after all old publishers have stopped. Verify the owner, permissions and inode against the canonical file before removing a confirmed leftover. Preserve the canonical key and lock file.
+- **Shared across guests:** `serve` resolves the image at startup and reuses a flattened archive by digest. The archive (limited to 1 GiB) is stored in the service account’s cache directory. Each server keeps the validated kernel open until shutdown. Replace the configured path atomically and restart the service to select a new kernel. Each server prepares its initramfs in an unlinked file and passes a read-only descriptor to its workers. The operating system releases it when its last user exits. Older releases could leave named `sshvm-initramfs-*.cpio` files in the temporary directory. Remove an old file individually after confirming the server that created it and its workers have stopped.
+- **Host-key recovery:** The persistent identity directory is `$HOME/Library/Application Support/ssh-sandbox` on macOS and `${XDG_CONFIG_HOME:-$HOME/.config}/ssh-sandbox` on Linux. Back up this directory privately. It keeps a private `ssh_host_ed25519_key` and a stable `.host-key.lock`. A fully prepared read-only identity directory can reuse its canonical key when the pending name is absent, with or without an existing lock. On restart, a valid unpublished `.ssh_host_ed25519_key.pending` is promoted if the canonical key is absent. A partial candidate is regenerated. Stop all publishers before rotating the canonical key. When upgrading, inspect legacy `.host-key-*` entries individually after all old publishers have stopped. Verify the owner, permissions and inode against the canonical file before removing a confirmed leftover. Preserve the canonical key and lock file.
 - **Private to each VM:** The guest unpacks the archive into a writable root filesystem and restores file ownership and ordinary permissions from the image before login. Regular files and image directories retain their modification times, except where guest setup changes them. System files owned by root stay root-owned, and the login user can write to their home directory. Programs in the same guest can communicate over IPv4 loopback and share objects in `/dev/shm`. Its private tmpfs uses guest memory on demand up to 64 MiB. The VM has no external network adapter or host directory mount. The chroot includes read-only `/proc` and `/sys`, hides other users' processes with `hidepid=2`, and makes SSH terminals available under `/dev/pts`.
 - **Deleted on disconnect, shutdown, or loss of the serving process:** The worker and its VM are torn down, and the private disk file is removed. The host cache remains. SSH multiplexing reuses one TCP connection, so multiplexed sessions share one VM.
 
@@ -84,7 +87,7 @@ The service keeps one completed root filesystem archive per resolved image diges
 
 1. Locate the cache for the account running the service. On macOS it is `$HOME/Library/Caches/ssh-container-on-demand`. On Linux it is `${XDG_CACHE_HOME:-$HOME/.cache}/ssh-container-on-demand`. Use the home and environment of the service account.
 2. Record the platform image digests used by current deployments and any versions you intend to roll back to. The startup log prints the resolved digest when preparing or reusing an image. A tag can move, and a multi-platform index digest can differ from its selected image digest.
-3. Drain connections, stop every service sharing that cache, and wait for its workers to exit. For each confirmed retired digest, identify the individual regular file. For example, an image logged as `sha256:<hex>` uses `rootfs-v3-sha256-<hex>.tar`. Remove only that exact file. Leave archives with unknown provenance in place.
+3. Drain connections, stop every service sharing that cache, and wait for its workers to exit. For each confirmed retired digest, identify the individual regular file. For example, an image logged as `sha256:<hex>` uses `rootfs-v3-sha256-<hex>.tar`. Remove only that exact file. The small `pin-v1-linux-*` symlinks record resolved pins and retain no archive data. They can stay in place when pruning. Leave archives with unknown provenance in place.
 4. Preserve `ssh_host_ed25519_key`, `.host-key.lock`, `.ssh_host_ed25519_key.pending` and all export staging entries. Restart the services. Selecting a pruned digest again requires registry access and rebuilds its archive. Clients continue to use the same SSH host key.
 
 ## Configuration
@@ -99,9 +102,13 @@ Set these optional values under `microvm:` in your config file:
 | `memory_mib` | `512` | RAM in MiB, assigned at boot. Use `0` for automatic sizing. RAM roots reserve space for page-rounded file contents, inode and directory metadata, guest startup and writable space. The tmpfs block limit uses half the assigned RAM. ARM64 Images with unspecified page size use a conservative 64 KiB estimate. |
 | `disk_size_mib` | `1024` | Capacity in MiB of the private sparse ext4 disk. Use `0` for a RAM-backed writable root instead. |
 
+On macOS, each guest must fit Virtualization.framework’s per-VM limit. At startup, the resolved memory per guest multiplied by `--max-connections` must also fit installed physical RAM. This applies to automatic and explicit memory in both storage modes.
+
 On Linux, startup compares the total configured guest memory (`memory_mib` times `--max-connections`) with physical RAM and the tightest visible cgroup v1 or v2 hard memory limit, rounded down to MiB. Workers check their own allocation against the current ceiling again before launch. Capacity errors identify the requested allocation, ceiling and limiting source. Namespace boundaries can hide outer limits. Budget extra memory for the backend and other processes.
 
-The default login starts in `/home/shell`. If you set `username`, use that name in your SSH command. Each guest's hostname is picked from the [bundled Brazilian mythology list](internal/microvm/brazilian_mythology_names.txt), normalized for Linux and given a suffix to distinguish concurrent VMs, for example `pirarucu-2750431623`. This is the hostname you see inside the guest, not a new address to connect to.
+The default login starts in `/home/shell`. If you set `username`, use that name in your SSH command. Each guest's hostname is picked from the [bundled Brazilian mythology list](internal/microvm/brazilian_mythology_names.txt), normalized for Linux and given a suffix to distinguish concurrent VMs, for example `pirarucu-2750431623`. The guest writes that name to `/etc/hostname` and maps it and `localhost` to `127.0.0.1` in its private `/etc/hosts`. Other aliases and IPv6 records remain available. Both files must be absent or regular files of at most 1 MiB. On Debian, use `getent -A ahostsv4 localhost` to check IPv4 resolution. The default address configuration filter can exclude loopback-only guests.
+
+A digest-pinned image can restart offline after its first successful online preparation with this release. The cache records the selected Linux platform manifest for that repository, pin and architecture. Mutable tags still require registry access at every startup. An older archive without a resolution record needs one online lookup. A read-only cache must already contain the record for offline use. The service validates the archive before listening in both storage modes.
 
 Cold OCI preparation allows up to 200,000 index entries and 256 MiB of accounted metadata, including temporary layer overlap. Relative symlinks that traverse above the guest root produce an image preparation error. In a shared cache, simultaneous starts for the same digest share one export. Different digests can export concurrently. Writable cache preparation reclaims interrupted versioned exports, including exports of other digests. Older `.export-*` directories have no ownership lease. To reclaim one, stop all service processes that use that cache, verify the individual directory, its owner and its contents, and remove only that confirmed staging directory. The first start with this exporter rebuilds older cached archives by image digest.
 
@@ -130,13 +137,15 @@ The Linux backend attaches the cached OCI archive read-only, creates private ext
 
 ## Upgrades and rollbacks
 
-When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. Both versions use the same `ssh-container-on-demand` directory under the service account’s cache directory so clients keep their trusted SSH host key.
+When upgrading from `ssh-container-on-demand`, update your service command to `ssh-sandbox`. Without `--config`, the daemon looks for `~/.ssh-sandbox` with a supported configuration extension, then the former `~/.ssh-container-on-demand` name. A dangling configuration symlink stops discovery. Repair or remove the link, or select a file explicitly with `--config`.
+
+On first use the new release imports the validated legacy cache key into persistent storage, retaining the original for rollback. A new installation generates its key in persistent storage. Before rolling back after cache removal, a new installation, or a key rotation, provision the current private key at the older release’s canonical cache path with service-account ownership and mode 0600. Verify the trusted fingerprint before resuming service.
 
 The daemon launches a worker from its installed executable for each connection. The worker arguments and inherited file descriptors can change between releases. Use this order for both an upgrade and a rollback.
 
 1. Build or stage the target release at a separate path. Keep the current executable available for rollback.
 2. Drain active SSH connections, then stop every service using the executable. Wait for graceful shutdown to finish reaping workers. Stopping a service ends its remaining disposable sessions.
-3. Replace the installed executable and restart the service with the same configuration, service account and host-key cache.
+3. Replace the installed executable and restart the service with the same configuration, service account and persistent identity directory.
 4. Connect using the previously trusted host key and run a command such as `id -u`. Successful authentication and the configured UID verify that the restarted daemon can launch its worker.
 
 ## Development with OpenSpec

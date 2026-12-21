@@ -45,6 +45,7 @@ import (
 
 	"github.com/Code-Hex/vz/v3"
 	"github.com/ncode/ssh-sandbox/internal/proxy"
+	"golang.org/x/sys/unix"
 )
 
 // CheckBackend checks prerequisites before the server prepares its image.
@@ -63,6 +64,17 @@ func hostResourceLimits() (minCPU, maxCPU, minMemory, maxMemory uint64, source s
 		uint64(vz.VirtualMachineConfigurationMaximumAllowedCPUCount()),
 		(vz.VirtualMachineConfigurationMinimumAllowedMemorySize() + mib - 1) / mib,
 		vz.VirtualMachineConfigurationMaximumAllowedMemorySize() / mib, "Virtualization.framework", nil
+}
+
+func validateHostMemory(memory, frameworkMax uint64, slots int, source string) error {
+	if err := validateGuestMemory(memory, frameworkMax, 1, source); err != nil {
+		return err
+	}
+	physical, err := unix.SysctlUint64("hw.memsize")
+	if err != nil {
+		return fmt.Errorf("read physical RAM (hw.memsize): %w", err)
+	}
+	return validateGuestMemory(memory, physical/mib, slots, "physical RAM")
 }
 
 func dialGuestSSH(ctx context.Context, dialer *net.Dialer, socket string) (net.Conn, error) {
