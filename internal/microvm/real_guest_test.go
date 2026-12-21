@@ -238,20 +238,13 @@ cat /dev/stdin > /dev/stderr`)
 				t.Fatal(err)
 			}
 			reaped := time.Since(started)
-			replacement, err := net.DialTimeout("tcp", s.address, time.Until(deadline))
+			replacement, err := dialReplacement(s.address, deadline)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer replacement.Close()
-			replacement.SetReadDeadline(deadline)
-			// A guest banner proves the server admitted the replacement before the deadline.
-			var prefix [4]byte
-			if _, err := io.ReadFull(replacement, prefix[:]); err != nil || string(prefix[:]) != "SSH-" {
-				t.Fatalf("replacement guest banner %q: %v", prefix, err)
-			}
 			t.Logf("released worker, native VM and state in %s; replacement banner in %s",
 				reaped.Round(time.Millisecond), time.Since(started).Round(time.Millisecond))
-			s.authenticate(t, &readerConn{Conn: replacement, reader: io.MultiReader(bytes.NewReader(prefix[:]), replacement)})
+			s.authenticate(t, replacement)
 			if out, err := realGuestCommand(healthy, "echo alive"); err != nil || out != "alive" {
 				t.Fatalf("healthy transport: %s %v", out, err)
 			}
@@ -787,6 +780,63 @@ func guestTestSigner(t *testing.T) ssh.Signer {
 		t.Fatal(err)
 	}
 	return user
+}
+
+// Worker state can disappear just before Serve releases the connection slot.
+func dialReplacement(address string, deadline time.Time) (net.Conn, error) {
+	dialer := net.Dialer{Deadline: deadline}
+	for time.Now().Before(deadline) {
+		conn, err := dialer.Dial("tcp", address)
+		if err != nil {
+			return nil, err
+		}
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		reader := bufio.NewReader(conn)
+		prefix, err := reader.Peek(4)
+		if err == nil && string(prefix) == "SSH-" {
+			return &readerConn{Conn: conn, reader: reader}, nil
+		}
+		conn.Close()
+		if len(prefix) != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+			return nil, fmt.Errorf("replacement guest banner %q: %v", prefix, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil, errors.New("replacement guest was not admitted before the teardown deadline")
+}
+
+func TestDialReplacement(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for _, banner := range []string{"", "SSH-test\r\n", "SS"} {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			io.WriteString(c, banner)
+			c.Close()
+		}
+	}()
+	addr := l.Addr().String()
+	deadline := time.Now().Add(3 * time.Second)
+	c, err := dialReplacement(addr, deadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || line != "SSH-test\r\n" {
+		t.Fatalf("banner %q: %v", line, err)
+	}
+	if _, err := dialReplacement(addr, deadline); err == nil || !strings.Contains(err.Error(), "replacement guest banner") {
+		t.Fatalf("partial banner: %v", err)
+	}
 }
 
 func (s *packagedService) connect(t *testing.T) *ssh.Client {

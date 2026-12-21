@@ -662,10 +662,11 @@ func TestPersistentServiceIdentity(t *testing.T) {
 					t.Fatal("fresh key in cache", err)
 				}
 			}
-			if err := os.Rename(cache, cache+".retired"); err != nil {
+			// macOS requires write access to rename the directory after read-only migration.
+			if err := os.Chmod(cache, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(cache+".retired", 0700); err != nil {
+			if err := os.Rename(cache, cache+".retired"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := cachePath(); err != nil {
