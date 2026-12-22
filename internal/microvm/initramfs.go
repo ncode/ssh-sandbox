@@ -21,7 +21,7 @@ import (
 //go:embed assets/bootstrap
 var bootstrap []byte
 
-func PrepareInitramfs(ctx context.Context, loginKey ssh.PublicKey, account guestconfig.Account) (*os.File, error) {
+func PrepareInitramfs(ctx context.Context, loginKey ssh.PublicKey, account guestconfig.Account, dotfiles []byte) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -49,6 +49,9 @@ func PrepareInitramfs(ctx context.Context, loginKey ssh.PublicKey, account guest
 	appendCPIO(&archive, "authorized_key", 0100400, ssh.MarshalAuthorizedKey(loginKey))
 	appendCPIO(&archive, "host_key", 0100400, hostKey)
 	appendCPIO(&archive, "guest_account", 0100400, accountData)
+	if account.SetupTimeout > 0 {
+		appendCPIO(&archive, "dotfiles", 0100400, dotfiles)
+	}
 	appendCPIO(&archive, "TRAILER!!!", 0, nil)
 	return anonymousArchive(&archive)
 }

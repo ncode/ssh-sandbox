@@ -12,6 +12,7 @@ const mib = 1 << 20
 const maxRootFSBytes = 1 << 30
 
 type Resources struct {
+	bootBytes                    uint64
 	CPUs, MemoryMiB, DiskSizeMiB uint64
 	RootInodes                   uint32
 }
@@ -35,7 +36,7 @@ func (r Resources) resolve(rootfsBytes uint64, maxConnections int) (Resources, e
 	if r.CPUs < minCPU || r.CPUs > maxCPU {
 		return Resources{}, fmt.Errorf("microvm.cpus must be between %d and %d on this host", minCPU, maxCPU)
 	}
-	minMemory := max(uint64(512), platformMinMemory)
+	minMemory := max(uint64(512), platformMinMemory, 256+(r.bootBytes+mib-1)/mib)
 	if r.DiskSizeMiB == 0 {
 		minMemory = max(minMemory, (2*rootfsBytes+256*mib+mib-1)/mib)
 	} else {

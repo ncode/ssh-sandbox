@@ -30,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ncode/ssh-sandbox/internal/dotfiles"
 	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 	"github.com/ncode/ssh-sandbox/internal/microvm"
 	"github.com/spf13/cobra"
@@ -84,7 +85,11 @@ func init() {
 			if err != nil {
 				return err
 			}
-			account := guestconfig.Account{Username: username, UID: uid}
+			shell, offline, source, err := personalization(viper.GetViper())
+			if err != nil {
+				return err
+			}
+			account := guestconfig.Account{Username: username, UID: uid, Shell: shell}
 			if err := account.Validate(); err != nil {
 				return err
 			}
@@ -96,7 +101,7 @@ func init() {
 			if err != nil {
 				return fmt.Errorf("microvm.ssh_public_key: %w", err)
 			}
-			rootfs, err := microvm.PrepareOCI(ctx, image)
+			rootfs, err := microvm.PrepareOCI(ctx, image, offline)
 			if err != nil {
 				return err
 			}
@@ -105,12 +110,21 @@ func init() {
 				return fmt.Errorf("open cached root filesystem: %w", err)
 			}
 			defer archive.Close()
-			initrd, err := microvm.PrepareInitramfs(ctx, loginKey, account)
+			var payload dotfiles.Snapshot
+			if source != nil {
+				payload, err = source.Prepare(ctx, offline)
+				if err != nil {
+					return fmt.Errorf("prepare dotfiles: %w", err)
+				}
+				account.Install = source.Install
+				account.SetupTimeout = source.Timeout
+			}
+			initrd, err := microvm.PrepareInitramfs(ctx, loginKey, account, payload.Data)
 			if err != nil {
 				return err
 			}
 			defer initrd.Close()
-			server, err := microvm.NewServer(ctx, archive, kernel, initrd, resources, maxConnections, bootTimeout)
+			server, err := microvm.NewServer(ctx, archive, kernel, initrd, payload, resources, maxConnections, bootTimeout)
 			if err != nil {
 				return err
 			}

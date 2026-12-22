@@ -38,6 +38,12 @@ import (
 const guestRoot = "/rootfs"
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "copy-dotfiles" {
+		if err := copyDotfiles(os.Args[2]); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "unpack" {
 		if err := unpackRootFS(os.Stdin, os.Args[2]); err != nil {
 			log.Fatalf("unpack OCI rootfs: %q", err.Error())
@@ -273,7 +279,7 @@ func prepareGuest(account guestconfig.Account, serial *os.File) error {
 		return err
 	}
 	if err := verifyLoginShell(account); err != nil {
-		return fmt.Errorf("OCI image has no usable /bin/sh for login account: %w", err)
+		return err
 	}
 	return nil
 }
@@ -296,31 +302,26 @@ func enableLoopback() error {
 }
 
 func verifyLoginShell(account guestconfig.Account) error {
+	if err := verifyShell(account, "/bin/sh"); err != nil {
+		return fmt.Errorf("OCI image has no usable /bin/sh for login account: %w", err)
+	}
+	if account.LoginShell() != "/bin/sh" {
+		if err := verifyShell(account, account.LoginShell()); err != nil {
+			return fmt.Errorf("configured login shell failed readiness: %w", err)
+		}
+	}
+	return nil
+}
+
+func verifyShell(account guestconfig.Account, shell string) error {
 	const marker = "sshvm-ready"
 	const status = 37
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	probe := guestShell(ctx, account, "-c", fmt.Sprintf("printf %s; exit %d", marker, status))
+	probe := guestShell(ctx, account, shell, "-c", fmt.Sprintf("printf %s; exit %d", marker, status))
 	// Ending the probe's PID namespace also reaps any descendants of the image shell.
 	probe.SysProcAttr.Cloneflags = unix.CLONE_NEWPID
-	stdout, err := probe.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := probe.Start(); err != nil {
-		return err
-	}
-	output, readErr := io.ReadAll(io.LimitReader(stdout, int64(len(marker)+1)))
-	stdout.Close()
-	runErr := probe.Wait()
-	if err := errors.Join(readErr, ctx.Err()); err != nil {
-		return err
-	}
-	var exit *exec.ExitError
-	if !errors.As(runErr, &exit) || exit.ExitCode() != status || string(output) != marker {
-		return errors.Join(errors.New("shell probe returned unexpected output or status"), runErr)
-	}
-	return nil
+	return checkProbe(ctx, probe, marker, status)
 }
 
 func mountGuestRoot(args []string) error {

@@ -67,6 +67,120 @@ func TestRealGuestSessions(t *testing.T) {
 	defer cancel()
 	scratch := t.TempDir()
 	fixture := realGuestImage(t, ctx, image, scratch)
+	for _, mode := range []string{"copy", "install", "timeout", "failure"} {
+		t.Run("dotfiles-"+mode, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "set -eu\ntest \"$(id -u)\" = 1000\ntest \"$PWD\" = \"$HOME/.dotfiles\"\necho private-output\necho run >> \"$HOME/marker\""
+			opts := map[string]any{"directory": dir}
+			if mode != "copy" {
+				opts["install"] = "setup.sh"
+			}
+			if mode == "timeout" {
+				opts["timeout"] = "200ms"
+				script = "sleep 30 & wait"
+			}
+			if mode == "failure" {
+				script = "echo private-output;exit 1"
+			}
+			for name, value := range map[string]string{"marker": "run", "setup.sh": script} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var disk uint64
+			if mode == "install" {
+				disk = 512
+			}
+			svc, err := launchService(t, ctx, binary, kernel, fixture, t.TempDir(), disk, 768, 1, map[string]any{"shell": "/bin/ash", "dotfiles": opts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.DialTimeout("tcp", svc.address, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := svc.login(t, conn)
+			if mode == "timeout" || mode == "failure" {
+				start := time.Now()
+				for range 2 {
+					if out, err := realGuestCommand(c, "echo unwanted"); err == nil || out != "" || time.Since(start) > 5*time.Second {
+						t.Fatal(mode, out, err)
+					}
+				}
+				if mode == "timeout" {
+					done := make(chan error, 1)
+					go func() { done <- c.Wait() }()
+					select {
+					case <-done:
+					case <-time.After(5 * time.Second):
+						t.Fatal("installer timeout kept transport alive")
+					}
+				}
+				return
+			}
+			login, err := c.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer login.Close()
+			var output bytes.Buffer
+			login.Stdout = &output
+			login.Stdin = strings.NewReader("cat marker; exit\n")
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				out, err := realGuestCommand(c, "grep -q '/bin/ash$' /etc/passwd && cat marker")
+				if err != nil || out != "run" {
+					t.Errorf("setup %q: %v", out, err)
+				}
+			})
+			err = login.Shell()
+			if err == nil {
+				err = login.Wait()
+			}
+			wg.Wait()
+			if err != nil || strings.TrimSpace(output.String()) != "run" {
+				t.Fatal(output.String(), err)
+			}
+		})
+	}
+	t.Run("dotfiles-offline", func(t *testing.T) {
+		home, dir := t.TempDir(), t.TempDir()
+		ref, err := name.ParseReference(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base, err := resolveOCIImage(ctx, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
+		defer reg.Close()
+		tag, err := name.NewTag(strings.TrimPrefix(reg.URL, "http://") + "/fixture:latest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = remote.Write(tag, base, remote.WithContext(ctx)); err != nil {
+			t.Fatal(err)
+		}
+		for _, offline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("offline-%t", offline), func(t *testing.T) {
+				if offline {
+					reg.Close()
+				}
+				marker := fmt.Sprint(offline)
+				if err := os.WriteFile(filepath.Join(dir, "marker"), []byte(marker), 0600); err != nil {
+					t.Fatal(err)
+				}
+				svc, err := launchService(t, ctx, binary, kernel, tag.Name(), home, 0, 768, 1, map[string]any{"offline": offline, "dotfiles": map[string]string{"directory": dir}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := realGuestCommand(svc.connect(t), "cat marker"); err != nil || got != marker {
+					t.Fatal(got, err)
+				}
+			})
+		}
+	})
 	t.Run("login-key-selection", func(t *testing.T) {
 		user := guestTestSigner(t)
 		key := filepath.Join(t.TempDir(), "login.pub")
@@ -678,7 +792,7 @@ func startPackagedService(t *testing.T, ctx context.Context, binary, kernel, ima
 	return launchService(t, ctx, binary, kernel, image, t.TempDir(), disk, 0, 1)
 }
 
-func launchService(t *testing.T, ctx context.Context, binary, kernel, image, home string, disk, memory uint64, slots int) (*packagedService, error) {
+func launchService(t *testing.T, ctx context.Context, binary, kernel, image, home string, disk, memory uint64, slots int, settings ...map[string]any) (*packagedService, error) {
 	t.Helper()
 	scratch := t.TempDir()
 	configDir := t.TempDir()
@@ -693,7 +807,11 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		t.Fatal(err)
 	}
 	config := filepath.Join(configDir, "config.json")
-	writeFixtureJSON(t, config, map[string]any{"microvm": map[string]any{"kernel": map[string]string{"path": kernel}, "image": image, "ssh_public_key": keyPath, "disk_size_mib": disk, "memory_mib": memory}})
+	vm := map[string]any{"kernel": map[string]string{"path": kernel}, "image": image, "ssh_public_key": keyPath, "disk_size_mib": disk, "memory_mib": memory}
+	for _, opts := range settings {
+		maps.Copy(vm, opts)
+	}
+	writeFixtureJSON(t, config, map[string]any{"microvm": vm})
 	logPath := filepath.Join(configDir, "service.log")
 	logs, err := os.Create(logPath)
 	if err != nil {
@@ -848,7 +966,7 @@ func (s *packagedService) connect(t *testing.T) *ssh.Client {
 	return s.authenticate(t, conn)
 }
 
-func (s *packagedService) authenticate(t *testing.T, conn net.Conn) *ssh.Client {
+func (s *packagedService) login(t *testing.T, conn net.Conn) *ssh.Client {
 	t.Helper()
 	t.Cleanup(func() { conn.Close() })
 	if err := conn.SetDeadline(time.Now().Add(100 * time.Second)); err != nil {
@@ -861,6 +979,11 @@ func (s *packagedService) authenticate(t *testing.T, conn net.Conn) *ssh.Client 
 	}
 	client := ssh.NewClient(transport, ch, reqs)
 	t.Cleanup(func() { client.Close() })
+	return client
+}
+func (s *packagedService) authenticate(t *testing.T, conn net.Conn) *ssh.Client {
+	t.Helper()
+	client := s.login(t, conn)
 	hostname, err := realGuestCommand(client, "hostname")
 	suffix := hostname[strings.LastIndex(hostname, "-")+1:]
 	if _, parseErr := strconv.ParseUint(suffix, 10, 32); err != nil || parseErr != nil {
