@@ -40,6 +40,10 @@ func PrepareInitramfs(ctx context.Context, loginKey ssh.PublicKey, account guest
 		return nil, err
 	}
 	log.Printf("SSH host key fingerprint: %s", ssh.FingerprintSHA256(signer.PublicKey()))
+	return bootArchive(loginKey, hostKey, account, dotfiles)
+}
+
+func bootArchive(loginKey ssh.PublicKey, hostKey []byte, account guestconfig.Account, dotfiles []byte) (*os.File, error) {
 	accountData, err := json.Marshal(account)
 	if err != nil {
 		return nil, err

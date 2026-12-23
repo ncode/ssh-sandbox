@@ -91,11 +91,18 @@ func serviceHostKey(ctx context.Context) ([]byte, error) {
 }
 
 func serviceHostKeyWithSync(ctx context.Context, syncDir func(*os.File) error) ([]byte, error) {
+	return persistentHostKey(ctx, syncDir, false)
+}
+
+func persistentHostKey(ctx context.Context, syncDir func(*os.File) error, broker bool) ([]byte, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(base, "ssh-sandbox")
+	if broker {
+		dir += "-access"
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -134,6 +141,9 @@ func serviceHostKeyWithSync(ctx context.Context, syncDir func(*os.File) error) (
 				return nil, fmt.Errorf("check host identity parent %s: %w", next, err)
 			}
 		}
+	}
+	if broker {
+		return stableHostKey(ctx, dir)
 	}
 	return loadOrPublishHostKey(ctx, dir, func(w io.Writer) error {
 		legacy, err := cachePath()

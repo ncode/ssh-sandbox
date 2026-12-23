@@ -12,7 +12,7 @@ Keep an ordinary SSH client, a single non-root account and one disposable VM per
 
 ### Separate entry paths
 
-Validate the original YAML mapping before defaults or case folding can obscure duplicate keys or nulls. Reuse the single verified config read and raw public key parser. See the [complete configuration](../../brokered-access.md). Until the lease component lands, permit only explicit static login entries with zero services. Reject unsupported fields at each stage. Do not mix relay and access on one listener.
+Validate the original YAML mapping before defaults or case folding can obscure duplicate keys or nulls. Reuse the single verified config read and raw public key parser. See the [complete configuration](../../../brokered-access.md). Until the lease component lands, permit only explicit static login entries with zero services. Reject unsupported fields at each stage. Do not mix relay and access on one listener.
 
 Reserve an existing admission slot on accept. In access mode use the SSH server on the host instead of the raw preboot reader. Enforce an absolute handshake deadline. Match account and enrolled key during queries, derive the principal from the actual verified key after successful handshake and only then check login. Never let a query callback mutate the connection owner. Bound queued channel opens during boot and tie the boot context to transport loss. Start the existing boot budget after admission. The guest's own readiness probes and authentication timeout still apply to the inner connection.
 

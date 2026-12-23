@@ -288,12 +288,12 @@ The serve command SHALL reject nonpositive maximum connections and boot timeouts
 
 ### Requirement: Only one bounded private key enters the boot archive
 
-Host-key loading SHALL accept one parseable private key in a file at most 64 KiB long, allow surrounding whitespace, and pass only the validated PEM block to guest preparation.
+Host-key loading SHALL accept one parseable private key in a file at most 64 KiB long, allow surrounding whitespace, and in relay mode pass only the validated PEM block to guest preparation. Brokered mode SHALL retain the service signer on the host and put only a fresh guest host private key subject to the same size and format limits in each guest archive.
 
 #### Scenario: Single key
 
 - **WHEN** a valid key has surrounding whitespace
-- **THEN** the same signing identity is loaded and only its PEM block enters the guest input
+- **THEN** the same signing identity is loaded and only in relay mode does its PEM block enter the guest input
 
 #### Scenario: Unexpected contents
 
@@ -307,7 +307,7 @@ Host-key loading SHALL accept one parseable private key in a file at most 64 KiB
 
 ### Requirement: Validate the complete login public-key file
 
-The service SHALL accept precisely one nonblank OpenSSH public-key record without options, with an optional inline comment and surrounding blank whitespace. It SHALL reject malformed or extra nonblank records on either side before embedding a key or creating a host identity.
+The service SHALL accept precisely one nonblank OpenSSH public-key record per configured file without options, with an optional inline comment and surrounding blank whitespace. It SHALL reject malformed or extra nonblank records on either side before embedding a key or creating a host identity.
 
 #### Scenario: Damaged or extra record
 
@@ -317,7 +317,7 @@ The service SHALL accept precisely one nonblank OpenSSH public-key record withou
 #### Scenario: Ordinary key file
 
 - **WHEN** a valid key with an inline comment uses LF or CRLF and surrounding blank whitespace
-- **THEN** the same public key is embedded
+- **THEN** relay mode embeds the same public key and brokered mode retains that key for host verification only
 
 #### Scenario: Options or malformed input
 
@@ -340,7 +340,7 @@ On Apple silicon the service SHALL verify the running process has the boolean co
 
 ### Requirement: Login-key selection precedes image resolution
 
-With valid kernel and backend inputs the service SHALL validate the login public key before issuing a registry request or publishing a root archive. Guest boot preparation SHALL use that selected key without reopening its pathname.
+With valid kernel and backend inputs the service SHALL validate all configured login public keys before issuing a registry request or publishing a root archive. The service SHALL use the selected keys without reopening their paths. Relay mode SHALL embed the selected login key. Brokered mode SHALL embed only the fresh per-worker public key for inner login.
 
 #### Scenario: Invalid key on cold startup
 
@@ -351,6 +351,11 @@ With valid kernel and backend inputs the service SHALL validate the login public
 
 - **WHEN** the configured file is replaced after validation while the service prepares the image
 - **THEN** the running generation uses the originally selected key for authentication
+
+#### Scenario: Invalid additional principal
+
+- **WHEN** a later enrolled key fails validation after the first succeeds
+- **THEN** the service rejects the entire configuration before registry or provider access and creates no host identity
 
 ### Requirement: Aggregate startup memory capacity on macOS
 

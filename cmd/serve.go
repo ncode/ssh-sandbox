@@ -35,17 +35,25 @@ import (
 	"github.com/ncode/ssh-sandbox/internal/microvm"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"golang.org/x/crypto/ssh"
 )
 
 func init() {
+	var access *accessConfig
 	var listen string
 	var maxConnections int
 	var bootTimeout time.Duration
 	serve := &cobra.Command{
-		Use:     "serve",
-		Short:   "Start a Linux microVM per SSH connection",
-		Args:    cobra.NoArgs,
-		PreRunE: func(_ *cobra.Command, _ []string) error { return initConfig() },
+		Use:   "serve",
+		Short: "Start a Linux microVM per SSH connection",
+		Args:  cobra.NoArgs,
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			return initConfig(func(ext string, data []byte) error {
+				var err error
+				access, err = parseAccess(ext, data)
+				return err
+			})
+		},
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if err := microvm.ValidateAdmission(maxConnections, bootTimeout); err != nil {
 				return err
@@ -97,9 +105,24 @@ func init() {
 			if image == "" {
 				return fmt.Errorf("set microvm.image to a linux/%s OCI image", runtime.GOARCH)
 			}
-			loginKey, err := microvm.ReadLoginKey(viper.GetString("microvm.ssh_public_key"))
-			if err != nil {
-				return fmt.Errorf("microvm.ssh_public_key: %w", err)
+			var loginKey ssh.PublicKey
+			var enrolled *microvm.Access
+			if access != nil {
+				if viper.IsSet("microvm.ssh_public_key") {
+					return errors.New("access conflicts with ssh_public_key")
+				}
+				enrolled, err = access.enroll(offline)
+				if err != nil {
+					return fmt.Errorf("microvm.access: %w", err)
+				}
+			} else {
+				if viper.IsSet("microvm.access") {
+					return errors.New("access requires a YAML or JSON mapping")
+				}
+				loginKey, err = microvm.ReadLoginKey(viper.GetString("microvm.ssh_public_key"))
+				if err != nil {
+					return fmt.Errorf("microvm.ssh_public_key: %w", err)
+				}
 			}
 			rootfs, err := microvm.PrepareOCI(ctx, image, offline)
 			if err != nil {
@@ -119,14 +142,22 @@ func init() {
 				account.Install = source.Install
 				account.SetupTimeout = source.Timeout
 			}
-			initrd, err := microvm.PrepareInitramfs(ctx, loginKey, account, payload.Data)
-			if err != nil {
-				return err
+			var initrd *os.File
+			if enrolled == nil {
+				initrd, err = microvm.PrepareInitramfs(ctx, loginKey, account, payload.Data)
+				if err != nil {
+					return err
+				}
+				defer initrd.Close()
 			}
-			defer initrd.Close()
 			server, err := microvm.NewServer(ctx, archive, kernel, initrd, payload, resources, maxConnections, bootTimeout)
 			if err != nil {
 				return err
+			}
+			if enrolled != nil {
+				if err := server.EnableAccess(ctx, enrolled, account, payload.Data); err != nil {
+					return err
+				}
 			}
 			return listenAndServe(ctx, listen, server)
 		},

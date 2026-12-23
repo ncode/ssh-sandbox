@@ -228,6 +228,12 @@ func observeGuest(t *testing.T, s *packagedService) (net.Conn, *observedGuest) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return conn, observeWorker(t, s, conn)
+}
+
+func observeWorker(t *testing.T, s *packagedService, conn net.Conn) *observedGuest {
+	t.Helper()
+	var err error
 	g := new(observedGuest)
 	t.Cleanup(func() {
 		conn.Close()
@@ -299,7 +305,7 @@ func observeGuest(t *testing.T, s *packagedService) (net.Conn, *observedGuest) {
 		}
 	}
 	t.Logf("observed %s", allocationEvidence)
-	return conn, g
+	return g
 }
 
 func observedStatePath(name string) string {
