@@ -11,16 +11,22 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 
 	"github.com/ncode/ssh-sandbox/internal/microvm"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 )
 
 type accessConfig struct {
+	SPIFFE *struct {
+		Socket   string
+		ClientID string `yaml:"client_id"`
+	}
 	Sandbox    string
 	Principals []struct {
 		ID        string
@@ -33,7 +39,10 @@ type accessConfig struct {
 		}
 	}
 	Services []struct {
-		ID        string
+		ID     string
+		SPIFFE *struct {
+			PeerID string `yaml:"peer_id"`
+		}
 		GuestPort uint16 `yaml:"guest_port"`
 		Address   string
 		TLS       *struct {
@@ -197,11 +206,32 @@ func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
 	a.Services = make(map[string]microvm.Service)
 	ports := map[uint16]bool{}
 	catalog := map[string]bool{}
+	if c.SPIFFE != nil {
+		path := c.SPIFFE.Socket
+		id, err := spiffeid.FromString(c.SPIFFE.ClientID)
+		info, statErr := os.Lstat(path)
+		if err != nil || id.Path() == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || statErr != nil || info.Mode()&os.ModeSocket == 0 {
+			return nil, errors.New("invalid workload identity or local socket")
+		}
+		a.Workload = &microvm.Workload{Socket: path, Client: id}
+	}
+	used := false
 	for _, s := range c.Services {
 		target, err := netip.ParseAddrPort(s.Address)
 		ip := target.Addr()
 		if err != nil || !ip.IsGlobalUnicast() || ip.Is4In6() || ip.Zone() != "" || target.Port() == 0 || !alias.MatchString(s.ID) || catalog[s.ID] || s.GuestPort < 1024 || ports[s.GuestPort] {
 			return nil, errors.New("invalid or duplicate service binding")
+		}
+		ports[s.GuestPort] = true
+		catalog[s.ID] = true
+		if s.SPIFFE != nil {
+			peer, err := spiffeid.FromString(s.SPIFFE.PeerID)
+			if err != nil || peer.Path() == "" || s.TLS != nil || a.Workload == nil || peer.TrustDomain() != a.Workload.Client.TrustDomain() {
+				return nil, errors.New("invalid workload service peer")
+			}
+			used = true
+			a.Services[s.ID] = microvm.Service{Address: target.String(), Port: s.GuestPort, Peer: peer}
+			continue
 		}
 		if s.TLS == nil || s.TLS.ServerName == "" || strings.ContainsAny(s.TLS.ServerName, "*/ \t\n") {
 			return nil, errors.New("expected explicit TLS server identity")
@@ -211,8 +241,9 @@ func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
 			return nil, err
 		}
 		a.Services[s.ID] = microvm.Service{Address: target.String(), Port: s.GuestPort, TLS: &tls.Config{ServerName: s.TLS.ServerName, RootCAs: roots, MinVersion: tls.VersionTLS12}}
-		ports[s.GuestPort] = true
-		catalog[s.ID] = true
+	}
+	if a.Workload != nil && !used {
+		return nil, errors.New("unused workload identity")
 	}
 	if err := c.serviceGrants(a, ids, catalog); err != nil {
 		return nil, err

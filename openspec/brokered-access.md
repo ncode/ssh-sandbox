@@ -11,7 +11,7 @@ Each row links to an independently tracked change. Apply in dependency order. St
 | 1 | [Host SSH admission](changes/archive/2026-12-23-add-brokered-ssh-admission/proposal.md) | None | Verified login precedes boot, with independent transport keys and channel parity | 1, 8, 9, 10 |
 | 2 | [Access leases](changes/archive/2026-12-23-add-connection-access-leases/proposal.md) | 1 | Local grants expire under failure and leave attributable events | 3, 4, 5, 8, 11 |
 | 3 | [Service egress](changes/archive/2026-12-23-add-scoped-service-egress/proposal.md) | 2 | One fixed TLS upstream works while hostile opens cause zero unauthorized dials | 3, 6, 7, 11 |
-| 4 | [Host SPIFFE](changes/add-host-spiffe-egress/proposal.md) | 3 | A real agent rotates credentials without exporting them to guests | 2, 4, 12 |
+| 4 | [Host SPIFFE](changes/archive/2026-12-23-add-host-spiffe-egress/proposal.md) | 3 | A real agent rotates credentials without exporting them to guests | 2, 4, 12 |
 | 5 | [OpenFGA](changes/add-openfga-authorization/proposal.md) | 3 | A relationship removal closes active access within the lease bound after visibility | 4, 5, 11 |
 | 6 | [Acceptance and rollout](changes/verify-brokered-access/proposal.md) | 4, 5 | All platform, provider and rollback checks have sanitized evidence | 1–12 |
 
