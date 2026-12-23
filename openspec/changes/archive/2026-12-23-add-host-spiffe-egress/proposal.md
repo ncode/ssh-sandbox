@@ -22,5 +22,5 @@ None.
 
 Add a pinned host Go SPIFFE client dependency and an optional operator-managed SPIRE agent. No guest agent or changes to SSH authentication.
 
-Prerequisites — [add-scoped-service-egress](../archive/2026-12-23-add-scoped-service-egress/proposal.md).
-See the [delivery sequence](../../brokered-access.md).
+Prerequisites — [add-scoped-service-egress](../2026-12-23-add-scoped-service-egress/proposal.md).
+See the [delivery sequence](../../../brokered-access.md).

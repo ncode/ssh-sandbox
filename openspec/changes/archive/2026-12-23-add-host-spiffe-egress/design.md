@@ -2,7 +2,7 @@
 
 A shared host agent sees the broker as its caller. It cannot infer an SSH user from a proxied socket. The [Workload API](https://spiffe.io/docs/latest/spiffe-specs/spiffe_workload_api/) delivers private key material to its X.509 client.
 
-Prerequisites — [add-scoped-service-egress](../archive/2026-12-23-add-scoped-service-egress/proposal.md).
+Prerequisites — [add-scoped-service-egress](../2026-12-23-add-scoped-service-egress/proposal.md).
 
 ## Goals / Non-Goals
 

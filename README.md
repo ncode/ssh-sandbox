@@ -249,3 +249,22 @@ services:
 Connect to 127.0.0.1 port 9090 inside the guest using the upstream application protocol in plaintext. The host initiates TLS and checks the certificate. No guest NIC or host mount is added. Every process in the VM can exercise the entire service grant. Guest root can simulate readiness once a shell or command is requested. Keep management interfaces, general proxies, tunnels and unsafe application operations out of the grant. Enforce application permissions upstream.
 
 Each stream gets a separate renewable authorization. Each connection allows 16 pending or active streams and 32 opens per second with burst 32. Dial and TLS setup share five seconds. A blocked control channel can retire the connection. Drain connections before changing routes or trust files.
+
+### Host SPIFFE mutual TLS
+
+Under `access`, configure one local Workload API source. Protect the socket and its parent directories. Register the broker using trusted workload selectors with only the required upstream permissions. Use separate deployments for different trust scopes. The credential represents the broker. The upstream cannot infer the SSH user from it.
+
+```yaml
+spiffe:
+  socket: /example/workload.sock
+  client_id: spiffe://example.org/broker
+```
+
+Replace the service's entire `tls` mapping with the following mapping. Require TLS 1.3 and client certificate authentication on the upstream.
+
+```yaml
+spiffe:
+  peer_id: spiffe://example.org/app
+```
+
+Startup requires one matching, valid X.509 identity within ten seconds. Both IDs must belong to the same trust domain. Federation and CRL processing are unsupported. A CRL-bearing response disables these routes. Use short lifetimes. Ordinary leaf rotation with unchanged roots and no earlier expiry preserves established streams until their original deadlines. Bundle changes, identity removal, shorter lifetime or detected agent loss close affected streams. A silent partition can persist until detected or credentials expire. For incident response stop the broker, revoke registration, rotate compromised material, update upstream trust and verify fresh issuance before restarting. No plaintext fallback is available.

@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -128,6 +130,29 @@ func TestServiceConfiguration(t *testing.T) {
 	}
 	if _, err := cfg.enroll(false); err != nil {
 		t.Fatal(err)
+	}
+	short, err := os.MkdirTemp("/tmp", "api-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(short)
+	socket, err := net.Listen("unix", filepath.Join(short, "api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	source := "    spiffe: {socket: " + socket.Addr().String() + ", client_id: spiffe://example.org/client}\n"
+	mtls := strings.Replace(input, "    services:", source+"    services:", 1)
+	peer := "spiffe: {peer_id: spiffe://example.org/app}"
+	valid := strings.Replace(mtls, "tls: {server_name: app.example.org, ca_file: "+ca+"}", peer, 1)
+	for i, data := range []string{valid, mtls, strings.Replace(valid, source, "", 1), strings.Replace(valid, "example.org/app", "other.org/app", 1), strings.Replace(valid, socket.Addr().String(), path, 1), strings.Replace(mtls, "tls: {", peer+", tls: {", 1)} {
+		parsed, err := parseAccess("yaml", []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parsed.enroll(false); (err == nil) != (i == 0) {
+			t.Fatal(i, err)
+		}
 	}
 	route := cfg.Services[0]
 	for _, bad := range []string{"localhost:443", "127.0.0.1:443", "169.254.1.1:443", "[::ffff:192.0.2.1]:443", "0.0.0.0:0", "224.0.0.1:443"} {
