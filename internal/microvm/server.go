@@ -44,6 +44,7 @@ const stateDirPrefix = "sshvm-"
 
 // Server starts a disposable Linux microVM for each accepted connection.
 type Server struct {
+	broker         *broker
 	executable     string
 	image          *os.File
 	kernel         *os.File
@@ -181,10 +182,34 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 		<-ctx.Done()
 		client.Close()
 	}()
-	finishBuffering := bufferClient(client, cancel)
+	var outer *connection
+	var finishBuffering func() net.Conn
+	initrd := s.initrd
+	if s.broker == nil {
+		finishBuffering = bufferClient(client, cancel)
+	} else {
+		var err error
+		outer, err = s.broker.admit(ctx, client, cancel, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		defer outer.Close()
+	}
+
 	boot, stopBoot := context.WithTimeout(ctx, s.bootTimeout)
 	defer stopBoot()
 
+	if outer != nil {
+		var err error
+		initrd, err = s.broker.prepare(outer)
+		if err != nil {
+			return err
+		}
+		defer initrd.Close()
+		if err := boot.Err(); err != nil {
+			return err
+		}
+	}
 	report, startup, err := os.Pipe()
 	if err != nil {
 		return err
@@ -202,7 +227,7 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 		strconv.FormatUint(s.resources.CPUs, 10), strconv.FormatUint(s.resources.MemoryMiB, 10), strconv.FormatUint(s.resources.DiskSizeMiB, 10),
 		strconv.FormatUint(uint64(s.resources.RootInodes), 10))
 	vm.Stdout, vm.Stderr = os.Stderr, os.Stderr
-	vm.ExtraFiles = []*os.File{parentReader, startup, s.initrd, s.kernel, s.image}
+	vm.ExtraFiles = []*os.File{parentReader, startup, initrd, s.kernel, s.image}
 	vm.Cancel = parentWriter.Close
 	vm.WaitDelay = 4 * time.Second
 	if err := start(vm); err != nil {
@@ -254,7 +279,7 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 		} else {
 			err = fmt.Errorf("waiting for guest SSH on vsock port 22: %w", err)
 		}
-		if info, statErr := serial.Stat(); statErr == nil {
+		if info, statErr := serial.Stat(); outer == nil && statErr == nil {
 			tail := make([]byte, min(info.Size(), 4096))
 			if n, _ := serial.ReadAt(tail, info.Size()-int64(len(tail))); n > 0 {
 				return fmt.Errorf("%w; guest serial: %s", err, tail[:n])
@@ -270,6 +295,10 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 		case <-ctx.Done():
 		}
 	}()
+	if outer != nil {
+		defer guest.Close()
+		return outer.bridge(ctx, guest)
+	}
 	return relayClient(client, finishBuffering(), guest)
 }
 
