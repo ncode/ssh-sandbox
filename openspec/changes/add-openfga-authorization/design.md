@@ -2,7 +2,7 @@
 
 The static authorizer already owns decision deadlines. A relationship store can supply the same decisions without granting the guest access to policy infrastructure.
 
-Prerequisites — [add-scoped-service-egress](../add-scoped-service-egress/proposal.md).
+Prerequisites — [add-scoped-service-egress](../archive/2026-12-23-add-scoped-service-egress/proposal.md).
 
 ## Goals / Non-Goals
 

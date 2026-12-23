@@ -140,7 +140,7 @@ exec "$REAL_GO" "$@"
                 "TestRealGuestSessions/ext4/writable-root-isolation",
                 "TestRealGuestSessions/ram/writable-root-isolation"]
     required.extend("TestRealGuestSessions/broker-" + suffix
-                    for suffix in ("0", "512", "interrupt-boot", "interrupt-output"))
+                    for suffix in ("0", "512", "egress", "interrupt-boot", "interrupt-output"))
     passes = [dict(Action="pass", Package=package, Test=name) for name in required]
     results = work / "events.jsonl"
 

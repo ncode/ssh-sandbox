@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/ncode/ssh-sandbox/internal/guestconfig"
@@ -18,10 +19,11 @@ import (
 )
 
 type Access struct {
-	Sandbox string
-	Keys    map[string]string
-	Login   map[string]bool
-	Connect map[string]map[string]bool
+	Services map[string]Service
+	Sandbox  string
+	Keys     map[string]string
+	Login    map[string]bool
+	Connect  map[string]map[string]bool
 }
 
 type broker struct {
@@ -37,9 +39,11 @@ type broker struct {
 type connection struct {
 	*ssh.ServerConn
 	decision
-	login    *lease
-	channels <-chan ssh.NewChannel
-	inner    ssh.ClientConfig
+	login         *lease
+	broker        *broker
+	armed, active atomic.Bool
+	channels      <-chan ssh.NewChannel
+	inner         ssh.ClientConfig
 }
 
 // Closing the socket alone cannot unblock an SSH mux delivering queued opens during boot.
@@ -69,6 +73,12 @@ func (s *Server) EnableAccess(ctx context.Context, a *Access, account guestconfi
 }
 
 func newBroker(a *Access, account guestconfig.Account, payload []byte, signer ssh.Signer) *broker {
+	if len(a.Services) > 0 {
+		account.Services = make(map[string]uint16)
+		for name, s := range a.Services {
+			account.Services[name] = s.Port
+		}
+	}
 	b := &broker{access: a, check: a.check, revision: rand.Text(), account: account, payload: payload}
 	b.server.AddHostKey(signer)
 	b.server.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -91,7 +101,7 @@ func (b *broker) admit(ctx context.Context, client net.Conn, cancel context.Canc
 		return nil, errors.New("SSH authentication failed")
 	}
 	go ssh.DiscardRequests(requests)
-	c := &connection{ServerConn: server, channels: channels}
+	c := &connection{broker: b, ServerConn: server, channels: channels}
 	if err := client.SetDeadline(time.Time{}); err != nil {
 		c.Close()
 		return nil, err
@@ -168,12 +178,10 @@ func (c *connection) bridge(ctx context.Context, guest net.Conn) error {
 	if err := guest.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
-	go ssh.DiscardRequests(requests)
-	go func() {
-		for ch := range channels {
-			ch.Reject(ssh.Prohibited, "unsupported channel")
-		}
-	}()
+	streams, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go c.activate(streams, requests)
+	go c.serveStreams(streams, inner, channels)
 	done := make(chan struct{})
 	go func() { inner.Wait(); close(done) }()
 	slots := make(chan struct{}, 16)
@@ -193,7 +201,7 @@ func (c *connection) bridge(ctx context.Context, guest net.Conn) error {
 			}
 			select {
 			case slots <- struct{}{}:
-				go func() { defer func() { <-slots }(); bridgeSession(c.ServerConn, inner, ch) }()
+				go func() { defer func() { <-slots }(); c.bridgeSession(inner, ch) }()
 			default:
 				ch.Reject(ssh.ResourceShortage, "session limit")
 			}

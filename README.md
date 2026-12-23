@@ -226,3 +226,26 @@ Use a separate listener address for rollout. Independently verify the logged acc
 The host checks each verified login before boot and renews it after 20 seconds, including while idle. Checks have a two-second budget. A denial, timeout or expired lease ends the affected access. Each allow lasts at most 30 seconds from check dispatch. Data already sent and completed operations cannot be recalled. Static policy is fixed at startup. Stop the serving process to revoke access immediately, verify guest teardown, and restart with the updated policy.
 
 The broker emits best-effort JSON audit records on standard error. Keep these records private. The random connection ID links a principal alias to decisions and teardown. A revision identifies the policy generation. A full 256-record queue drops events instead of blocking cleanup. The next delivered records report drop counts.
+
+### Fixed TLS services
+
+To grant a service, replace the policy in the access example and add a sibling services list. Use a dedicated upstream, literal unicast address and PEM trust file. The VM test suite needs a private IPv4 interface for its temporary TLS fixture.
+
+```yaml
+policy:
+  static:
+    login: [reader]
+    connect:
+      app: [reader]
+services:
+  - id: app
+    guest_port: 9090
+    address: "192.0.2.1:443"
+    tls:
+      server_name: app.example.org
+      ca_file: /example/app-ca.pem
+```
+
+Connect to 127.0.0.1 port 9090 inside the guest using the upstream application protocol in plaintext. The host initiates TLS and checks the certificate. No guest NIC or host mount is added. Every process in the VM can exercise the entire service grant. Guest root can simulate readiness once a shell or command is requested. Keep management interfaces, general proxies, tunnels and unsafe application operations out of the grant. Enforce application permissions upstream.
+
+Each stream gets a separate renewable authorization. Each connection allows 16 pending or active streams and 32 opens per second with burst 32. Dial and TLS setup share five seconds. A blocked control channel can retire the connection. Drain connections before changing routes or trust files.
