@@ -157,10 +157,10 @@ func parseAccess(ext string, data []byte) (*accessConfig, error) {
 }
 
 func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
-	if offline || !alias.MatchString(c.Sandbox) || len(c.Principals) == 0 || c.Policy.Static == nil || c.Policy.Static.Login == nil || len(c.Policy.Static.Connect) > 0 || len(c.Services) > 0 {
+	if offline || !alias.MatchString(c.Sandbox) || len(c.Principals) == 0 || c.Policy.Static == nil || c.Policy.Static.Login == nil || len(c.Services) > 0 {
 		return nil, errors.New("expected online access with a sandbox, principals and static login only")
 	}
-	a := &microvm.Access{Sandbox: c.Sandbox, Keys: map[string]string{}, Login: map[string]bool{}}
+	a := &microvm.Access{Sandbox: c.Sandbox, Keys: map[string]string{}, Connect: map[string]map[string]bool{}}
 	ids := map[string]bool{}
 	for _, p := range c.Principals {
 		if !alias.MatchString(p.ID) || ids[p.ID] {
@@ -176,11 +176,38 @@ func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
 		ids[p.ID] = true
 		a.Keys[string(key.Marshal())] = p.ID
 	}
-	for _, id := range c.Policy.Static.Login {
-		if !ids[id] || a.Login[id] {
-			return nil, errors.New("invalid or duplicate login grant")
-		}
-		a.Login[id] = true
+	var err error
+	a.Login, err = grants(ids, c.Policy.Static.Login)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.serviceGrants(a, ids, nil); err != nil {
+		return nil, err
 	}
 	return a, nil
+}
+
+func (c *accessConfig) serviceGrants(a *microvm.Access, ids, catalog map[string]bool) error {
+	for name, list := range c.Policy.Static.Connect {
+		if !catalog[name] {
+			return errors.New("unknown service grant")
+		}
+		allowed, err := grants(ids, list)
+		if err != nil {
+			return err
+		}
+		a.Connect[name] = allowed
+	}
+	return nil
+}
+
+func grants(ids map[string]bool, list []string) (map[string]bool, error) {
+	allowed := map[string]bool{}
+	for _, id := range list {
+		if !ids[id] || allowed[id] {
+			return nil, errors.New("invalid or duplicate principal grant")
+		}
+		allowed[id] = true
+	}
+	return allowed, nil
 }

@@ -79,3 +79,22 @@ func TestAccessConfig(t *testing.T) {
 		t.Fatal("validated key changed")
 	}
 }
+
+func TestStaticGrants(t *testing.T) {
+	ids := map[string]bool{"reader": true}
+	for _, list := range [][]string{{"*"}, {"other"}, {"reader", "reader"}} {
+		if _, err := grants(ids, list); err == nil {
+			t.Fatal(list)
+		}
+	}
+	if got, err := grants(ids, nil); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	cfg, err := parseAccess("yaml", []byte("microvm: {access: {policy: {static: {connect: {build: [reader]}}}}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.serviceGrants(nil, ids, nil) == nil {
+		t.Fatal("dangling service")
+	}
+}

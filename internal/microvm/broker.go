@@ -21,20 +21,25 @@ type Access struct {
 	Sandbox string
 	Keys    map[string]string
 	Login   map[string]bool
+	Connect map[string]map[string]bool
 }
 
 type broker struct {
-	access  *Access
-	account guestconfig.Account
-	payload []byte
-	server  ssh.ServerConfig
+	access   *Access
+	check    authorize
+	revision string
+	audit    *auditLog
+	account  guestconfig.Account
+	payload  []byte
+	server   ssh.ServerConfig
 }
 
 type connection struct {
 	*ssh.ServerConn
-	id, principal string
-	channels      <-chan ssh.NewChannel
-	inner         ssh.ClientConfig
+	decision
+	login    *lease
+	channels <-chan ssh.NewChannel
+	inner    ssh.ClientConfig
 }
 
 // Closing the socket alone cannot unblock an SSH mux delivering queued opens during boot.
@@ -59,11 +64,12 @@ func (s *Server) EnableAccess(ctx context.Context, a *Access, account guestconfi
 	}
 	log.Printf("Access SSH host key fingerprint: %s", ssh.FingerprintSHA256(signer.PublicKey()))
 	s.broker = newBroker(a, account, payload, signer)
+
 	return nil
 }
 
 func newBroker(a *Access, account guestconfig.Account, payload []byte, signer ssh.Signer) *broker {
-	b := &broker{access: a, account: account, payload: payload}
+	b := &broker{access: a, check: a.check, revision: rand.Text(), account: account, payload: payload}
 	b.server.AddHostKey(signer)
 	b.server.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		principal := a.Keys[string(key.Marshal())]
@@ -81,6 +87,7 @@ func (b *broker) admit(ctx context.Context, client net.Conn, cancel context.Canc
 	}
 	server, channels, requests, err := ssh.NewServerConn(client, &b.server)
 	if err != nil {
+		b.record(decision{Sandbox: b.access.Sandbox}, "login", "deny", "authentication_failed")
 		return nil, errors.New("SSH authentication failed")
 	}
 	go ssh.DiscardRequests(requests)
@@ -90,12 +97,8 @@ func (b *broker) admit(ctx context.Context, client net.Conn, cancel context.Canc
 		return nil, err
 	}
 	// Only the completed handshake binds a key. Unsigned probes can name any enrolled principal.
-	principal := server.Permissions.Extensions["principal"]
-	if !b.access.Login[principal] {
-		c.Close()
-		return nil, errors.New("login denied")
-	}
-	c.principal, c.id = principal, rand.Text()
+	c.decision = decision{Principal: server.Permissions.Extensions["principal"], Connection: rand.Text(), Sandbox: b.access.Sandbox}
+	b.record(c.decision, "login", "verified", "signature")
 	go func() { server.Wait(); cancel() }()
 	if tcp, ok := client.(*net.TCPConn); ok {
 		raw, err := tcp.SyscallConn()
@@ -119,6 +122,11 @@ func (b *broker) admit(ctx context.Context, client net.Conn, cancel context.Canc
 				}
 			}
 		}()
+	}
+	c.login = b.grant(ctx, cancel, c.decision)
+	if c.login == nil || ctx.Err() != nil {
+		c.Close()
+		return nil, errors.New("login denied")
 	}
 	return c, nil
 }
@@ -151,7 +159,7 @@ func (c *connection) bridge(ctx context.Context, guest net.Conn) error {
 	if err := guest.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return err
 	}
-	inner, channels, requests, err := ssh.NewClientConn(guest, "guest:22", &c.inner)
+	inner, channels, requests, err := ssh.NewClientConn(leasedConn{guest, c.login}, "guest:22", &c.inner)
 	c.inner.Auth = nil
 	if err != nil {
 		return errors.New("inner SSH authentication failed")
