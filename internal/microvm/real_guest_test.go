@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -67,6 +69,85 @@ func TestRealGuestSessions(t *testing.T) {
 	defer cancel()
 	scratch := t.TempDir()
 	fixture := realGuestImage(t, ctx, image, scratch)
+	t.Run("broker-egress", func(t *testing.T) {
+		var ip net.IP
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+				ip = n.IP
+				break
+			}
+		}
+		if ip == nil {
+			t.Fatal("service test requires a private IPv4 interface")
+		}
+		var hits atomic.Int32
+		path := "/" + rand.Text()
+		endpoint := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if host != ip.String() || r.URL.Path != path {
+				http.NotFound(w, r)
+				return
+			}
+			hits.Add(1)
+			io.WriteString(w, "ready")
+		}))
+		endpoint.Listener.Close()
+		endpoint.Listener, err = net.ListenTCP("tcp4", &net.TCPAddr{IP: ip})
+		if err != nil {
+			t.Fatal("test service bind failed")
+		}
+		endpoint.StartTLS()
+		defer endpoint.Close()
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpoint.Certificate().Raw}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		service := map[string]any{"id": "app", "guest_port": 9090, "address": endpoint.Listener.Addr().String(), "tls": map[string]string{"server_name": "example.com", "ca_file": ca}}
+		policy := map[string]any{"login": []string{"reader"}, "connect": map[string][]string{"app": {"reader"}}}
+		access := map[string]any{"sandbox": "build", "policy": map[string]any{"static": policy}, "services": []any{service}}
+		command := "wget -q -T 5 -O - http://127.0.0.1:9090" + path
+		for _, fail := range []bool{true, false} {
+			dir := t.TempDir()
+			script := command + " && exit 1\nexit 0"
+			if fail {
+				script = command + "; exit 1"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "setup.sh"), []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			svc, err := launchService(t, ctx, binary, kernel, fixture, t.TempDir(), 512, 768, 1, map[string]any{"access": access, "dotfiles": map[string]string{"directory": dir, "install": "setup.sh"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.DialTimeout("tcp", svc.address, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := svc.login(t, conn)
+			if _, _, err := client.OpenChannel("sandbox-service-v1", ssh.Marshal(struct{ ID string }{"app"})); err == nil {
+				t.Fatal("outer open accepted")
+			}
+			if fail {
+				if _, err := realGuestCommand(client, command); err == nil || hits.Load() != 0 {
+					t.Fatal("failed setup exposed service")
+				}
+				client.Close()
+				continue
+			}
+			results := make(chan bool, 2)
+			for range 2 {
+				go func() { out, err := realGuestCommand(client, command); results <- err == nil && out == "ready" }()
+			}
+			if !<-results || !<-results || hits.Load() != 2 {
+				t.Fatalf("first commands failed, hits %d", hits.Load())
+			}
+			client.Close()
+		}
+	})
 	for _, disk := range []uint64{0, 512} {
 		t.Run(fmt.Sprintf("broker-%d", disk), func(t *testing.T) {
 			access := map[string]any{"sandbox": "build", "policy": map[string]any{"static": map[string]any{"login": []string{"reader"}}}}
