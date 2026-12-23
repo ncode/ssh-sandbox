@@ -58,6 +58,25 @@ func TestAccessConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte(rand.Text()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote := "openfga: {endpoint: https://example.org, store_id: 01ARZ3NDEKTSV4RRFFQ69G5FAV, model_id: 01ARZ3NDEKTSV4RRFFQ69G5FAV, token_file: " + token + "}"
+	for i, policy := range []string{remote, remote + ", static: {login: [reader]}", strings.Replace(remote, "01ARZ", "short", 1), remote} {
+		if i == 3 {
+			if err := os.Chmod(token, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		parsed, err := parseAccess("yaml", []byte("microvm:\n  access:\n    sandbox: build\n    principals: [{id: reader, public_key: "+keyPath+"}]\n    policy: {"+policy+"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parsed.enroll(false); (err == nil) != (i == 0) {
+			t.Fatal(i, err)
+		}
+	}
 	other := cfg.Principals[0]
 	other.ID = "other"
 	cfg.Principals = append(cfg.Principals, other)

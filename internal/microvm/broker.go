@@ -19,6 +19,7 @@ import (
 )
 
 type Access struct {
+	Remote   *OpenFGA
 	Workload *Workload
 	Services map[string]Service
 	Sandbox  string
@@ -113,7 +114,7 @@ func (b *broker) admit(ctx context.Context, client net.Conn, cancel context.Canc
 		return nil, err
 	}
 	// Only the completed handshake binds a key. Unsigned probes can name any enrolled principal.
-	c.decision = decision{Principal: server.Permissions.Extensions["principal"], Connection: rand.Text(), Sandbox: b.access.Sandbox}
+	c.decision = decision{checks: newChecks(), Principal: server.Permissions.Extensions["principal"], Connection: rand.Text(), Sandbox: b.access.Sandbox}
 	b.record(c.decision, "login", "verified", "signature")
 	go func() { server.Wait(); cancel() }()
 	if tcp, ok := client.(*net.TCPConn); ok {

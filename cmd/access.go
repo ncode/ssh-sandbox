@@ -33,6 +33,13 @@ type accessConfig struct {
 		PublicKey string `yaml:"public_key"`
 	}
 	Policy struct {
+		OpenFGA *struct {
+			CAFile    string `yaml:"ca_file"`
+			Endpoint  string
+			StoreID   string `yaml:"store_id"`
+			ModelID   string `yaml:"model_id"`
+			TokenFile string `yaml:"token_file"`
+		}
 		Static *struct {
 			Login   []string
 			Connect map[string][]string
@@ -179,8 +186,8 @@ func parseAccess(ext string, data []byte) (*accessConfig, error) {
 }
 
 func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
-	if offline || !alias.MatchString(c.Sandbox) || len(c.Principals) == 0 || c.Policy.Static == nil || c.Policy.Static.Login == nil {
-		return nil, errors.New("expected online access with a sandbox, principals and static login")
+	if offline || !alias.MatchString(c.Sandbox) || len(c.Principals) == 0 || (c.Policy.Static == nil) == (c.Policy.OpenFGA == nil) || c.Policy.Static != nil && c.Policy.Static.Login == nil {
+		return nil, errors.New("expected online access with a sandbox, principals and one policy")
 	}
 	a := &microvm.Access{Sandbox: c.Sandbox, Keys: map[string]string{}, Connect: map[string]map[string]bool{}}
 	ids := map[string]bool{}
@@ -199,7 +206,18 @@ func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
 		a.Keys[string(key.Marshal())] = p.ID
 	}
 	var err error
-	a.Login, err = grants(ids, c.Policy.Static.Login)
+	if remote := c.Policy.OpenFGA; remote != nil {
+		var roots *x509.CertPool
+		if remote.CAFile != "" {
+			roots, err = serviceRoots(remote.CAFile)
+			if err != nil {
+				return nil, err
+			}
+		}
+		a.Remote, err = microvm.NewOpenFGA(remote.Endpoint, remote.StoreID, remote.ModelID, remote.TokenFile, roots)
+	} else {
+		a.Login, err = grants(ids, c.Policy.Static.Login)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +262,9 @@ func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
 	}
 	if a.Workload != nil && !used {
 		return nil, errors.New("unused workload identity")
+	}
+	if a.Remote != nil {
+		return a, nil
 	}
 	if err := c.serviceGrants(a, ids, catalog); err != nil {
 		return nil, err
