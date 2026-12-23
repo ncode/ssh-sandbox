@@ -1,0 +1,10 @@
+{
+  "writes": {
+    "tuple_keys": [
+      {"user":"user:reader","relation":"member","object":"team:build"},
+      {"user":"team:build#member","relation":"can_login","object":"sandbox:build"},
+      {"user":"team:build#member","relation":"can_connect","object":"service:build/app"},
+      {"user":"user:other","relation":"can_login","object":"sandbox:build"}
+    ]
+  }
+}

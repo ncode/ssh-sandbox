@@ -13,13 +13,18 @@ import (
 )
 
 type decision struct {
+	checks                                  *serviceChecks
+	renew                                   bool
 	Connection, Principal, Sandbox, Service string
 }
 type authorize func(context.Context, decision) (bool, error)
 
-func (a *Access) check(_ context.Context, d decision) (bool, error) {
+func (a *Access) check(ctx context.Context, d decision) (bool, error) {
 	if d.Sandbox != a.Sandbox {
 		return false, nil
+	}
+	if a.Remote != nil {
+		return a.Remote.check(ctx, d)
 	}
 	if d.Service == "" {
 		return a.Login[d.Principal], nil
@@ -147,6 +152,7 @@ func (b *broker) refresh(parent context.Context, l *lease, d decision) bool {
 	deadline := start.Add(checkLimit)
 	if prev := l.start.Load(); prev != nil {
 		action = "renew"
+		d.renew = true
 		if expiry := prev.Add(leaseLimit); expiry.Before(deadline) {
 			deadline = expiry
 		}
