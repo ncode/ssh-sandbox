@@ -123,6 +123,10 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 
 func (s *Server) serve(ctx context.Context, listener net.Listener, start func(*exec.Cmd) error) error {
 	ctx, cancel := context.WithCancel(ctx)
+	if s.broker != nil {
+		s.broker.audit = newAudit(os.Stderr)
+		defer s.broker.audit.shutdown()
+	}
 	var active sync.WaitGroup
 	defer func() {
 		cancel()
@@ -164,7 +168,7 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, start func(*e
 			go func(client net.Conn) {
 				defer active.Done()
 				defer func() { <-slots }()
-				if err := s.handle(ctx, client, start); err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+				if err := s.handle(ctx, client, start); err != nil && s.broker == nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 					log.Printf("microVM for %s: %v", client.RemoteAddr(), err)
 				}
 			}(client)
@@ -182,6 +186,7 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 		<-ctx.Done()
 		client.Close()
 	}()
+	stage := "boot_archive"
 	var outer *connection
 	var finishBuffering func() net.Conn
 	initrd := s.initrd
@@ -194,6 +199,14 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 			return err
 		}
 		defer outer.Close()
+		defer func() {
+			cancel()
+			if result != nil && !errors.Is(result, context.Canceled) {
+				s.broker.record(outer.decision, "teardown", "error", stage)
+				return
+			}
+			s.broker.record(outer.decision, "teardown", "closed", "owner_done")
+		}()
 	}
 
 	boot, stopBoot := context.WithTimeout(ctx, s.bootTimeout)
@@ -210,6 +223,7 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 			return err
 		}
 	}
+	stage = "worker_start"
 	report, startup, err := os.Pipe()
 	if err != nil {
 		return err
@@ -230,6 +244,9 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 	vm.ExtraFiles = []*os.File{parentReader, startup, initrd, s.kernel, s.image}
 	vm.Cancel = parentWriter.Close
 	vm.WaitDelay = 4 * time.Second
+	if outer != nil && (ctx.Err() != nil || !outer.login.valid()) {
+		return context.Canceled
+	}
 	if err := start(vm); err != nil {
 		return fmt.Errorf("start microVM worker: %w", err)
 	}
@@ -253,10 +270,12 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 			result = errors.Join(result, fmt.Errorf("microVM worker: %w", exitErr))
 		}
 		if err := removeWorkerState(state.dir, state.root, state.identity); err != nil {
+			stage = "state_cleanup"
 			result = errors.Join(result, fmt.Errorf("remove reaped worker state: %w", err))
 		}
 	}()
 
+	stage = "worker_handoff"
 	state, err = receiveWorkerState(boot, report)
 	if err != nil {
 		return fmt.Errorf("worker startup: %w", err)
@@ -272,6 +291,7 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 	if _, err := parentWriter.Write([]byte{1}); err != nil {
 		return fmt.Errorf("acknowledge worker startup: %w", err)
 	}
+	stage = "guest_readiness"
 	guest, err := waitForSSH(boot, filepath.Join(state.dir, "ssh.sock"), exited)
 	if err != nil {
 		if errors.Is(err, errVMExited) && exitErr != nil {
@@ -297,6 +317,10 @@ func (s *Server) handle(parent context.Context, client net.Conn, start func(*exe
 	}()
 	if outer != nil {
 		defer guest.Close()
+		if ctx.Err() != nil || !outer.login.valid() {
+			return context.Canceled
+		}
+		stage = "session_bridge"
 		return outer.bridge(ctx, guest)
 	}
 	return relayClient(client, finishBuffering(), guest)

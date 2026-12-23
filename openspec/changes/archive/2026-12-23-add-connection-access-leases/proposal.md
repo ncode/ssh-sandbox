@@ -22,5 +22,5 @@ None.
 
 Wire host admission and cancellation in internal/microvm to a host-only policy component. Local policy changes require restart.
 
-Prerequisites — [add-brokered-ssh-admission](../archive/2026-12-23-add-brokered-ssh-admission/proposal.md).
-See the [delivery sequence](../../brokered-access.md).
+Prerequisites — [add-brokered-ssh-admission](../2026-12-23-add-brokered-ssh-admission/proposal.md).
+See the [delivery sequence](../../../brokered-access.md).

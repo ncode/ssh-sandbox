@@ -151,7 +151,7 @@ func TestBrokerBridge(t *testing.T) {
 	client := ssh.NewClient(transport, chans, reqs)
 	defer client.Close()
 	c := <-got
-	if c == nil || c.principal != "reader" || c.id == "" {
+	if c == nil || c.Principal != "reader" || c.Connection == "" {
 		t.Fatal("incorrect binding")
 	}
 	archive, err := b.prepare(c)
