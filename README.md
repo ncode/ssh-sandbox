@@ -229,7 +229,7 @@ The broker emits best-effort JSON audit records on standard error. Keep these re
 
 ### Fixed TLS services
 
-To grant a service, replace the policy in the access example and add a sibling services list. Use a dedicated upstream, literal unicast address and PEM trust file. The VM test suite needs a private IPv4 interface for its temporary TLS fixture.
+To grant a service, replace the policy in the access example and add a sibling services list. Use a dedicated upstream, literal unicast address and PEM trust file. The ordinary VM suite skips the temporary TLS fixture when no private IPv4 interface is available. The access suite requires it.
 
 ```yaml
 policy:
@@ -285,3 +285,20 @@ policy:
 Use a dedicated check-only bearer token in a regular file owned by the service user with mode 0600. System roots are the default. For private PKI, set `ca_file` alongside `token_file` to use only that PEM trust bundle. Protect the parent directories. Restart after replacing the token, then invalidate the old one.
 
 Every check requests higher consistency. Replication delay precedes the 30-second revocation bound. Removing membership leaves any alternate grants intact. Provider outages can close active shells. Each connection has four concurrent service checks, including one reserved for renewal. The broker permits 32 concurrent checks with four slots reserved for login and another four protected from new service opens. During rollback restore a previously verified model ID and compatible tuples, then restart. There is no automatic fallback.
+
+### Broker acceptance and rollback
+
+Run `make test-access` on each target platform before enabling access. Keep the existing `test-vm` and release checks. The extra suite builds the packaged service plus a separate test-only guest. Missing fixtures, failed controls, incomplete runs and failed teardown block acceptance. Keep raw diagnostics private.
+
+Use an isolated test machine with a private IPv4 interface. Supply `VM_KERNEL` and `VM_IMAGE` as for the VM suite. The following variables select disposable fixtures only. Never point them at production credentials or a shared store.
+
+| Variable | Fixture |
+| --- | --- |
+| ACCESS_SOCKET | Absolute local Unix socket for a throwaway SPIRE 1.17.0 agent. Register the test process and broker for both `spiffe://example.org/client` and `spiffe://example.org/app` with two-minute X.509 lifetimes. The test expects a new leaf within 80 seconds. |
+| ACCESS_FGA | Loopback HTTPS origin using 127.0.0.1 and a dedicated in-memory OpenFGA 1.23.1 process with bearer authentication. Disable the playground and bind all provider listeners locally. |
+| ACCESS_CA | Absolute PEM file for the fixture HTTPS issuer. The certificate must cover the loopback IP. |
+| ACCESS_TOKEN | Absolute private file with a disposable token authorized to create and delete test stores, install models, write tuples and check decisions. Keep administrative credentials out of real broker deployments. |
+
+The suite creates unique stores and deletes them during cleanup. After a hard interruption destroy the isolated providers and their temporary state. Discard throwaway keys. Check that the listener, upstream connections, workers and private disk state are gone. Use the [acceptance record](openspec/access-acceptance.md) to compare sanitized results.
+
+For rollout, pin both listener fingerprints independently and prewarm the relay image. Canary one principal and one dedicated upstream. Verify a positive request and an independent denied principal before adding grants. During an incident stop the broker, restrict upstream ingress, invalidate policy credentials and remove compromised registrations. Verify termination before reopening the original relay with its cached image, offline mode, original public key configuration and pinned relay host key. Keep the broker disabled until fresh provider checks and the matrix pass.
