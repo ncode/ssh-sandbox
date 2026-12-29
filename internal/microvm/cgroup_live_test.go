@@ -4,7 +4,9 @@ package microvm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -15,6 +17,45 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func checkMemoryRejection(svc *packagedService, want string) error {
+	conn, err := net.DialTimeout("tcp", svc.address, time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	var buf [1]byte
+	if n, err := conn.Read(buf[:]); n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, unix.ECONNRESET)) {
+		return fmt.Errorf("expected a rejected connection, read %d bytes: %v", n, err)
+	}
+	logs, err := os.ReadFile(svc.logPath)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(logs), want) {
+		return fmt.Errorf("missing admission diagnostic %q: %s", want, logs)
+	}
+	return nil
+}
+
+func connectAfterRejection(t *testing.T, svc *packagedService, launches string) {
+	t.Helper()
+	conn, err := dialReplacement(svc.address, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.authenticate(t, conn).Close()
+	b, err := os.ReadFile(launches)
+	if err != nil || string(b) != "launched\n" {
+		t.Fatalf("expected one backend launch after recovery, got %q: %v", b, err)
+	}
+	if err := os.Remove(launches); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestDelegatedMemoryAdmission(t *testing.T) {
 	parent := os.Getenv("SSHVM_TEST_CGROUP_PARENT")
@@ -110,19 +151,8 @@ exec "$SSHVM_BACKEND" "$@"`)
 		t.Fatal(err)
 	}
 	limit(768)
-	conn, err := net.DialTimeout("tcp", svc.address, time.Second)
-	if err != nil {
+	if err := checkMemoryRejection(svc, "requires 769 MiB, effective maximum 768 MiB"); err != nil {
 		t.Fatal(err)
-	}
-	defer conn.Close()
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	var buf [1]byte
-	if n, err := conn.Read(buf[:]); n != 0 || err == nil {
-		t.Fatal("over-limit worker accepted connection")
-	}
-	logs, err := os.ReadFile(svc.logPath)
-	if err != nil || !strings.Contains(string(logs), "requires 769 MiB, effective maximum 768 MiB") {
-		t.Fatalf("worker revalidation diagnostic missing: %v", err)
 	}
 	noLaunch()
 	if os.Getenv("SSHVM_TEST_CGROUP_MOUNTS") == "1" {
@@ -166,29 +196,16 @@ exec "$SSHVM_BACKEND" "$@"`)
 			if _, err := launchService(t, ctx, binary, kernel, image, home, 512, 768, 1); err == nil || !strings.Contains(err.Error(), "covered by another mount") {
 				t.Fatalf("startup with obscured ceiling: %v", err)
 			}
-			conn, err := net.DialTimeout("tcp", exact.address, time.Second)
-			if err != nil {
+			if err := checkMemoryRejection(exact, "covered by another mount"); err != nil {
 				t.Fatal(err)
-			}
-			defer conn.Close()
-			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			if n, err := conn.Read(buf[:]); n != 0 || err == nil {
-				t.Fatal("worker accepted a guest with an unverified limit")
-			}
-			logs, err := os.ReadFile(exact.logPath)
-			if err != nil || !strings.Contains(string(logs), "covered by another mount") {
-				t.Fatalf("worker discovery diagnostic: %s, %v", logs, err)
 			}
 			noLaunch()
 			uncover()
-			exact.connect(t)
+			connectAfterRejection(t, exact, marker)
 		})
 	}
 	limit(1536)
-	svc.connect(t)
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatal(err)
-	}
+	connectAfterRejection(t, svc, marker)
 }
 
 // The instrumented package adds a synchronous observation point after formatting.
@@ -240,10 +257,8 @@ func testPreparedMemoryAdmission(t *testing.T, ctx context.Context, launcher, ke
 	dir := t.TempDir()
 	gate := filepath.Join(dir, "prepared")
 	mode := filepath.Join(dir, "mode")
-	state := filepath.Join(dir, "state")
 	t.Setenv("SSHVM_PREPARED_GATE", gate)
 	t.Setenv("SSHVM_GATE_MODE", mode)
-	t.Setenv("SSHVM_GATE_STATE", state)
 	t.Setenv("SSHVM_GATE_LIMIT", filepath.Join(group, "memory.max"))
 	script := `#!/bin/sh
 set -eu
@@ -260,42 +275,41 @@ esac
 	if err := os.WriteFile(gate, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	modes := []string{"lower"}
+	if os.Getenv("SSHVM_TEST_CGROUP_MOUNTS") == "1" {
+		modes = append(modes, "cover")
+	}
 	for _, disk := range []uint64{512, 0} {
-		t.Run(fmt.Sprintf("disk-%d", disk), func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(group, "memory.max"), []byte("max"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			mem := uint64(769)
-			if disk == 0 {
-				mem = 0
-			}
-			svc, err := launchService(t, ctx, launcher, kernel, image, home, disk, mem, 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			modes := []string{"lower"}
-			if os.Getenv("SSHVM_TEST_CGROUP_MOUNTS") == "1" {
-				modes = append(modes, "cover")
-			}
-			for _, action := range modes {
-				if err := os.WriteFile(mode, []byte(action), 0600); err != nil {
+		for _, action := range modes {
+			t.Run(fmt.Sprintf("disk-%d/%s", disk, action), func(t *testing.T) {
+				// A capacity refusal would also close the socket without running the gate.
+				state := filepath.Join(t.TempDir(), "state")
+				t.Setenv("SSHVM_GATE_STATE", state)
+				limit := filepath.Join(group, "memory.max")
+				if err := os.WriteFile(limit, []byte("max"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				conn, err := net.DialTimeout("tcp", svc.address, time.Second)
+				mem := uint64(769)
+				if disk == 0 {
+					mem = 0
+				}
+				svc, err := launchService(t, ctx, launcher, kernel, image, home, disk, mem, 1)
 				if err != nil {
 					t.Fatal(err)
 				}
-				conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-				var buf [1]byte
-				n, readErr := conn.Read(buf[:])
-				conn.Close()
-				if action == "cover" {
-					if err := unix.Unmount(filepath.Join(group, "memory.max"), 0); err != nil {
-						t.Fatal(err)
-					}
+				if err := os.WriteFile(mode, []byte(action), 0600); err != nil {
+					t.Fatal(err)
 				}
-				if n != 0 || readErr == nil {
-					t.Fatal("backend admitted a rejected allocation")
+				want := fmt.Sprintf("requires %d MiB, effective maximum %d MiB", max(mem, 512), max(mem, 512)-1)
+				if action == "cover" {
+					want = "covered by another mount"
+				}
+				err = checkMemoryRejection(svc, want)
+				if action == "cover" {
+					err = errors.Join(err, unix.Unmount(limit, 0))
+				}
+				if err != nil {
+					t.Fatal(err)
 				}
 				if _, err := os.Stat(launches); !os.IsNotExist(err) {
 					t.Fatal("backend invoked after final ceiling change")
@@ -304,32 +318,17 @@ esac
 				if err != nil || observedStatePath(string(name)) == "" {
 					t.Fatal("worker never reached the prepared boundary", err)
 				}
-				if _, err := os.Stat(string(name)); !os.IsNotExist(err) {
-					t.Fatal("private worker state survived rejection", err)
-				}
-				want := fmt.Sprintf("requires %d MiB, effective maximum %d MiB", max(mem, 512), max(mem, 512)-1)
-				if action == "cover" {
-					want = "covered by another mount"
-				}
-				logs, err := os.ReadFile(svc.logPath)
-				if err != nil || !strings.Contains(string(logs), want) {
-					t.Fatalf("missing late admission diagnostic %q: %s, %v", want, logs, err)
-				}
-				if err := os.WriteFile(filepath.Join(group, "memory.max"), []byte("max"), 0600); err != nil {
+				if err := (observedGuest{state: string(name)}).waitUntil(time.Now().Add(5 * time.Second)); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if err := os.WriteFile(mode, []byte("exact"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			svc.connect(t).Close()
-			b, err := os.ReadFile(launches)
-			if err != nil || string(b) != "launched\n" {
-				t.Fatal("expected one exact-fit backend launch", err)
-			}
-			if err := os.Remove(launches); err != nil {
-				t.Fatal(err)
-			}
-		})
+				if err := os.WriteFile(limit, []byte("max"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(mode, []byte("exact"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				connectAfterRejection(t, svc, launches)
+			})
+		}
 	}
 }
