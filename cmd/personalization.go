@@ -11,9 +11,19 @@ import (
 	"github.com/spf13/viper"
 )
 
+func offlineMode(v *viper.Viper) (bool, error) {
+	if !v.IsSet("microvm.offline") {
+		return false, nil
+	}
+	offline, ok := v.Get("microvm.offline").(bool)
+	if !ok {
+		return false, errors.New("microvm.offline must be boolean")
+	}
+	return offline, nil
+}
+
 func personalization(v *viper.Viper) (string, bool, *dotfiles.Config, error) {
 	shell := "/bin/sh"
-	offline := false
 	var ok bool
 	if v.IsSet("microvm.shell") {
 		shell, ok = v.Get("microvm.shell").(string)
@@ -21,11 +31,9 @@ func personalization(v *viper.Viper) (string, bool, *dotfiles.Config, error) {
 			return "", false, nil, errors.New("invalid microvm.shell")
 		}
 	}
-	if v.IsSet("microvm.offline") {
-		offline, ok = v.Get("microvm.offline").(bool)
-		if !ok {
-			return "", false, nil, errors.New("microvm.offline must be boolean")
-		}
+	offline, err := offlineMode(v)
+	if err != nil {
+		return "", false, nil, err
 	}
 	if !v.IsSet("microvm.dotfiles") {
 		return shell, offline, nil, nil

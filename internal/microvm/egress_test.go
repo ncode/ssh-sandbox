@@ -72,7 +72,7 @@ func TestServiceChannels(t *testing.T) {
 	defer stall.Close()
 	b, cfg := testBroker(t)
 	var audit bytes.Buffer
-	b.audit = newAudit(&audit)
+	b.audit = newAudit(&audit, nil)
 	t.Cleanup(b.audit.shutdown)
 	b.access.Connect = map[string]map[string]bool{}
 	b.access.Services = map[string]Service{

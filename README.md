@@ -288,6 +288,41 @@ Use a dedicated check-only bearer token in a regular file owned by the service u
 
 Every check requests higher consistency. Replication delay precedes the 30-second revocation bound. Removing membership leaves any alternate grants intact. Provider outages can close active shells. Each connection has four concurrent service checks, including one reserved for renewal. The broker permits 32 concurrent checks with four slots reserved for login and another four protected from new service opens. During rollback restore a previously verified model ID and compatible tuples, then restart. There is no automatic fallback.
 
+### Check access before serving
+
+Run `check-access` under the service account with the same configuration, filesystem permissions, workload registration and check-only policy credential as `serve`. The usual `--config` selection applies. Supply an enrolled principal and an expected login decision. To check a service, expect login to succeed and supply both service options. Use one known allow and one known denial. For example, with the example OpenFGA grants and both principals enrolled, run
+
+```sh
+ssh-sandbox check-access --principal reader --expect-login allow --service app --expect-connect allow
+ssh-sandbox check-access --principal other --expect-login allow --service app --expect-connect deny
+```
+
+The command checks local enrollment and trust files, waits up to ten seconds for configured SPIFFE material, then checks login and optionally the service. Each decision has a two-second budget within a 15-second live probe deadline. Static policy needs no OpenFGA connection. A provider failure always fails the command, even when denial was expected.
+
+Standard output contains one version 1 JSON result. An expected service denial can produce
+
+```json
+{"version":1,"config":"valid","result":"pass","workload":"skipped","login":"allow","connect":"deny"}
+```
+
+Only `pass` exits zero. Exit 1 indicates `invalid_input`, `invalid_config`, `mismatch`, `unavailable`, `timeout`, `cancelled` or an output failure. Treat missing results as failures. A step can be `skipped` when absent or unreached. Other configuration states are `valid` and `invalid`. Workload states are `ready` and `unavailable`. Login and connect report observed `allow`, `deny` or `error`.
+
+The check opens no SSH listener, starts no guest, writes no keys, dials no application service and grants no leases. Validate SSH key possession, VM startup, application connectivity and the provider role independently. A later login makes fresh checks.
+
+### Optional access metrics
+
+Use `serve --access-metrics` for a broker whose private diagnostic collector can separate JSON snapshots with `kind` equal to `access_metrics` and `version` equal to 1 from ordinary audit events and log messages. Relay mode rejects the flag. Samples carry a UTC `time` at startup and every 30 seconds. Counters start over with each broker. No aliases or provider identifiers are included.
+
+| Field | Interpretation |
+| --- | --- |
+| `decisions` | Counts by `login` or `service`, then `grant` or `renew`, then outcome. Sum `deny`, `unavailable`, `timeout` and `expired` under `renew` for failed renewals. Track `allow` and owner `cancelled` separately. |
+| `latency_ms` | Same scope and phase. Each array gives cumulative counts at or below 50, 250, 1000 and 2000 milliseconds, then the total. Includes queueing. Expiry before dispatch adds no sample. |
+| `active_leases` | Current login and service grants, including setup. Renewals keep the same lease. |
+| `workload`, `expires_in_seconds` | `disabled`, `unavailable` or `ready`. Only a ready source reports whole seconds left on the current verified client chain. Existing streams keep their original deadlines. |
+| `audit_dropped_total` | Cumulative audit events lost to queue pressure or failed writes. Each event's `Dropped` field still reports pending losses. |
+
+Monitor sample freshness. The shared writer skips missed intervals if standard error stalls. A failed metrics write leaves audit loss counts unchanged. Remove the flag to disable metrics and remove the preflight invocation before rolling back to a binary without these options.
+
 ### Broker acceptance and rollback
 
 Run `make test-access` on each target platform before enabling access. Keep the existing `test-vm` and release checks. The extra suite builds the packaged service plus a separate test-only guest. Missing fixtures, failed controls, incomplete runs and failed teardown block acceptance. Keep raw diagnostics private.

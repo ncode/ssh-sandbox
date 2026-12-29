@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/ncode/ssh-sandbox/internal/microvm"
+	"github.com/spf13/viper"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
@@ -60,6 +61,48 @@ type accessConfig struct {
 }
 
 var alias = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+
+func loadAccess() (*accessConfig, error) {
+	var c *accessConfig
+	err := initConfig(func(ext string, data []byte) error {
+		var err error
+		c, err = parseAccess(ext, data)
+		return err
+	})
+	return c, err
+}
+
+func configuredAccess(c *accessConfig, offline bool) (*microvm.Access, error) {
+	if c == nil {
+		if viper.IsSet("microvm.access") {
+			return nil, errors.New("access requires a YAML or JSON mapping")
+		}
+		return nil, nil
+	}
+	if viper.IsSet("microvm.ssh_public_key") {
+		return nil, errors.New("access conflicts with ssh_public_key")
+	}
+	a, err := c.enroll(offline)
+	if err != nil {
+		return nil, fmt.Errorf("microvm.access: %w", err)
+	}
+	return a, nil
+}
+
+func preflightAccess() (*microvm.Access, error) {
+	c, err := loadAccess()
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, errors.New("access configuration required")
+	}
+	offline, err := offlineMode(viper.GetViper())
+	if err != nil {
+		return nil, err
+	}
+	return configuredAccess(c, offline)
+}
 
 // Leave legacy YAML (including anchors) to the existing loader.
 func hasAccess(root *yaml.Node) bool {

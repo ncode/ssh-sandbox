@@ -19,6 +19,7 @@ import (
 )
 
 type Access struct {
+	Metrics  bool
 	Remote   *OpenFGA
 	Workload *Workload
 	Services map[string]Service
@@ -33,6 +34,7 @@ type broker struct {
 	check    authorize
 	revision string
 	audit    *auditLog
+	metrics  *accessMetrics
 	account  guestconfig.Account
 	payload  []byte
 	server   ssh.ServerConfig
@@ -87,6 +89,9 @@ func newBroker(a *Access, account guestconfig.Account, payload []byte, signer ss
 		}
 	}
 	b := &broker{access: a, check: a.check, account: account, payload: payload}
+	if a.Metrics {
+		b.metrics = &accessMetrics{source: a.Workload}
+	}
 	if a.Remote != nil {
 		b.revision = a.Remote.model
 	} else {

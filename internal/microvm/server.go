@@ -124,7 +124,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 func (s *Server) serve(ctx context.Context, listener net.Listener, start func(*exec.Cmd) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	if s.broker != nil {
-		s.broker.audit = newAudit(os.Stderr)
+		s.broker.audit = newAudit(os.Stderr, s.broker.metrics)
 		defer s.broker.audit.shutdown()
 	}
 	var active sync.WaitGroup

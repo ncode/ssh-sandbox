@@ -45,23 +45,53 @@ type auditLog struct {
 	done    chan struct{}
 	queue   chan event
 	dropped atomic.Uint64
+	total   atomic.Uint64
+	ticker  *time.Ticker
 }
 
-func newAudit(w io.Writer) *auditLog {
+func newAudit(w io.Writer, metrics *accessMetrics) *auditLog {
 	a := &auditLog{queue: make(chan event, 256), done: make(chan struct{})}
+	var ticks <-chan time.Time
+	if metrics != nil {
+		a.ticker = time.NewTicker(30 * time.Second)
+		ticks = a.ticker.C
+	}
 	go func() {
 		defer close(a.done)
 		enc := json.NewEncoder(w)
-		for e := range a.queue {
-			e.Dropped = a.dropped.Swap(0)
-			if enc.Encode(e) != nil {
-				a.dropped.Add(e.Dropped + 1)
+		write := func(record any) bool {
+			if enc.Encode(record) != nil {
 				// Encoder retains write errors even after the sink recovers.
 				enc = json.NewEncoder(w)
+				return false
+			}
+			return true
+		}
+		if metrics != nil {
+			write(metrics.snapshot(time.Now(), a.total.Load()))
+		}
+		for {
+			select {
+			case <-ticks:
+				write(metrics.snapshot(time.Now(), a.total.Load()))
+			case e, ok := <-a.queue:
+				if !ok {
+					return
+				}
+				e.Dropped = a.dropped.Swap(0)
+				if !write(e) {
+					a.drop(e.Dropped)
+				}
 			}
 		}
 	}()
 	return a
+}
+
+func (a *auditLog) drop(pending uint64) {
+	// Only the new loss belongs in the lifetime total.
+	a.total.Add(1)
+	a.dropped.Add(pending + 1)
 }
 
 // A stalled sink must not block worker shutdown.
@@ -69,6 +99,9 @@ func (a *auditLog) shutdown() {
 	a.mu.Lock()
 	if !a.closed {
 		a.closed = true
+		if a.ticker != nil {
+			a.ticker.Stop()
+		}
 		close(a.queue)
 	}
 	a.mu.Unlock()
@@ -91,7 +124,7 @@ func (b *broker) record(d decision, action, outcome, reason string) {
 	select {
 	case b.audit.queue <- e:
 	default:
-		b.audit.dropped.Add(1)
+		b.audit.drop(0)
 	}
 }
 
@@ -123,8 +156,10 @@ func (b *broker) grant(ctx context.Context, cancel context.CancelFunc, d decisio
 		cancel()
 		return nil
 	}
+	b.metrics.active(d, 1)
 	go func() {
 		defer cancel()
+		defer b.metrics.active(d, -1)
 		defer l.start.Store(nil)
 		// One renewal loop owns the grant. Late results cannot target a replacement owner.
 		tick := time.NewTicker(250 * time.Millisecond)
@@ -136,6 +171,8 @@ func (b *broker) grant(ctx context.Context, cancel context.CancelFunc, d decisio
 			case <-tick.C:
 				now := time.Now()
 				if !l.valid() {
+					d.renew = true
+					b.metrics.observe(d, "expired", time.Time{}, now)
 					b.record(d, "renew", "deny", "expired")
 					return
 				}
@@ -173,19 +210,27 @@ func (b *broker) refresh(parent context.Context, l *lease, d decision) bool {
 	case <-ctx.Done():
 	}
 	now := time.Now()
-	reason := "policy"
+	reason, outcome := "policy", "deny"
 	switch {
 	case ctx.Err() != nil || !within(start, now, checkLimit):
 		reason = "timeout_or_cancel"
+		outcome = "timeout"
+		if parent.Err() == context.Canceled {
+			outcome = "cancelled"
+		} else if d.renew && !l.valid() {
+			outcome = "expired"
+		}
 	case action == "renew" && !l.valid():
-		reason = "expired"
+		reason, outcome = "expired", "expired"
 	case r.err != nil:
-		reason = "unavailable"
+		reason, outcome = "unavailable", "unavailable"
 	case r.allow:
 		l.start.Store(&start)
+		b.metrics.observe(d, "allow", start, now)
 		b.record(d, action, "allow", reason)
 		return true
 	}
+	b.metrics.observe(d, outcome, start, now)
 	b.record(d, action, "deny", reason)
 	return false
 }

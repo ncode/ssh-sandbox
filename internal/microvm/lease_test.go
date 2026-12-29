@@ -22,7 +22,7 @@ func TestLeaseRenewal(t *testing.T) {
 		defer cancel()
 		var calls atomic.Int32
 		stalled := make(chan struct{})
-		b := &broker{check: func(_ context.Context, d decision) (bool, error) {
+		b := &broker{metrics: &accessMetrics{}, check: func(_ context.Context, d decision) (bool, error) {
 			if calls.Add(1) == 2 {
 				<-stalled
 			}
@@ -55,6 +55,10 @@ func TestLeaseRenewal(t *testing.T) {
 		if l.valid() || !replacement.valid() {
 			t.Fatal("stale result crossed owners")
 		}
+		s := b.metrics.snapshot(time.Now(), 0)
+		if s.Active.Login != 1 || s.Decisions.Login.Renew != (decisionCounts{Timeout: 1}) || s.Latency.Login.Renew != (latency{0, 0, 0, 1, 1}) {
+			t.Fatal("late result changed renewal accounting")
+		}
 		time.Sleep(31 * time.Second)
 		synctest.Wait()
 		if calls.Load() != 4 || !replacement.valid() {
@@ -69,7 +73,7 @@ func TestIndependentGrants(t *testing.T) {
 		defer cancel()
 		policy := &Access{Sandbox: "demo", Login: map[string]bool{"reader": true}, Connect: map[string]map[string]bool{"one": {"reader": true}, "two": {"reader": true}}}
 		var mu sync.Mutex
-		b := &broker{check: func(ctx context.Context, d decision) (bool, error) {
+		b := &broker{metrics: &accessMetrics{}, check: func(ctx context.Context, d decision) (bool, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			return policy.check(ctx, d)
@@ -87,6 +91,9 @@ func TestIndependentGrants(t *testing.T) {
 			return child
 		}
 		one, two := open("one"), open("two")
+		if got := b.metrics.snapshot(time.Now(), 0).Active; got.Login != 1 || got.Service != 2 {
+			t.Fatalf("initial leases: %+v", got)
+		}
 		if open("other").Err() == nil {
 			t.Fatal("unknown service")
 		}
@@ -102,6 +109,10 @@ func TestIndependentGrants(t *testing.T) {
 		if one.Err() == nil || two.Err() != nil || ctx.Err() != nil {
 			t.Fatal("service denial crossed grant boundary")
 		}
+		s := b.metrics.snapshot(time.Now(), 0)
+		if s.Active.Login != 1 || s.Active.Service != 1 || s.Decisions.Service.Renew != (decisionCounts{Allow: 1, Deny: 1}) {
+			t.Fatal("partial revocation miscounted")
+		}
 		mu.Lock()
 		delete(policy.Login, "reader")
 		mu.Unlock()
@@ -109,6 +120,9 @@ func TestIndependentGrants(t *testing.T) {
 		synctest.Wait()
 		if ctx.Err() == nil || two.Err() == nil {
 			t.Fatal("login denial failed to cancel children")
+		}
+		if got := b.metrics.snapshot(time.Now(), 0).Active; got.Login != 0 || got.Service != 0 {
+			t.Fatalf("leases after owner loss: %+v", got)
 		}
 	})
 }
@@ -128,7 +142,7 @@ func TestBoundedAudit(t *testing.T) {
 	r, w := io.Pipe()
 	defer r.Close()
 	defer w.Close()
-	b := &broker{revision: "model", audit: newAudit(w), check: func(context.Context, decision) (bool, error) { return true, errors.New("secret") }}
+	b := &broker{revision: "model", audit: newAudit(w, nil), check: func(context.Context, decision) (bool, error) { return true, errors.New("secret") }}
 	defer b.audit.shutdown()
 	d := decision{Principal: "reader", Connection: "owner"}
 	child, stop := context.WithCancel(ctx)
@@ -178,7 +192,7 @@ func TestExpiredIO(t *testing.T) {
 
 func TestAuditShutdown(t *testing.T) {
 	var buf strings.Builder
-	b := &broker{audit: newAudit(&buf)}
+	b := &broker{audit: newAudit(&buf, nil)}
 	b.record(decision{Connection: "first"}, "teardown", "closed", "owner_done")
 	b.audit.shutdown()
 	b.record(decision{}, "renew", "deny", "expired")
