@@ -268,3 +268,20 @@ spiffe:
 ```
 
 Startup requires one matching, valid X.509 identity within ten seconds. Both IDs must belong to the same trust domain. Federation and CRL processing are unsupported. A CRL-bearing response disables these routes. Use short lifetimes. Ordinary leaf rotation with unchanged roots and no earlier expiry preserves established streams until their original deadlines. Bundle changes, identity removal, shorter lifetime or detected agent loss close affected streams. A silent partition can persist until detected or credentials expire. For incident response stop the broker, revoke registration, rotate compromised material, update upstream trust and verify fresh issuance before restarting. No plaintext fallback is available.
+
+### OpenFGA policy
+
+Install the [model](internal/microvm/testdata/openfga/model.json) in an isolated store using the authorization models API. Pin the returned model ID when writing [example tuples](internal/microvm/testdata/openfga/tuples.json). Verify that reader can log in and reach app in build, other can only log in, and neither can use app in another sandbox. The broker performs checks only. Replace the entire static policy with the following mapping using the actual store and model IDs.
+
+```yaml
+policy:
+  openfga:
+    endpoint: https://authorization.example.org
+    store_id: "<store-id>"
+    model_id: "<model-id>"
+    token_file: /example/authorization.token
+```
+
+Use a dedicated check-only bearer token in a regular file owned by the service user with mode 0600. System roots are the default. For private PKI, set `ca_file` alongside `token_file` to use only that PEM trust bundle. Protect the parent directories. Restart after replacing the token, then invalidate the old one.
+
+Every check requests higher consistency. Replication delay precedes the 30-second revocation bound. Removing membership leaves any alternate grants intact. Provider outages can close active shells. Each connection has four concurrent service checks, including one reserved for renewal. The broker permits 32 concurrent checks with four slots reserved for login and another four protected from new service opens. During rollback restore a previously verified model ID and compatible tuples, then restart. There is no automatic fallback.

@@ -2,7 +2,7 @@
 
 The static authorizer already owns decision deadlines. A relationship store can supply the same decisions without granting the guest access to policy infrastructure.
 
-Prerequisites — [add-scoped-service-egress](../archive/2026-12-23-add-scoped-service-egress/proposal.md).
+Prerequisites — [add-scoped-service-egress](../2026-12-23-add-scoped-service-egress/proposal.md).
 
 ## Goals / Non-Goals
 
@@ -33,7 +33,7 @@ Check user:<principal> against sandbox:<sandbox> for login and service:<sandbox>
 
 ### Check transport
 
-Use the host HTTP client with an explicit HTTPS origin, system trust, no redirects or environment proxy and an operator-owned bearer token file. Reject credentials in URLs, insecure token permissions and malformed IDs. POST to /stores/{store}/check with authorization_model_id, tuple_key and HIGHER_CONSISTENCY on every check. See [check semantics](https://openfga.dev/docs/getting-started/perform-check) and [consistency](https://openfga.dev/docs/interacting/consistency). Never submit contextual tuples. Require HTTP 200 and a single JSON object with exactly one boolean allowed field, rejecting duplicate decisions, oversized responses and trailing data.
+Use the host HTTP client with an explicit HTTPS origin, system trust by default or an explicit dedicated CA bundle, no redirects or environment proxy and an operator-owned bearer token file. Reject credentials in URLs, insecure token permissions and malformed IDs. POST to /stores/{store}/check with authorization_model_id, tuple_key and HIGHER_CONSISTENCY on every check. See [check semantics](https://openfga.dev/docs/getting-started/perform-check) and [consistency](https://openfga.dev/docs/interacting/consistency). Never submit contextual tuples. Require HTTP 200 and a single JSON object with exactly one boolean allowed field, allowing only an optional empty legacy resolution string and rejecting duplicate decisions, oversized responses and trailing data.
 
 Limit response bodies to 16 KiB, header size to 16 KiB, concurrent calls to 32 globally and four service checks per owner. Reserve four global slots for login checks. Queue only within the already bounded admission and stream slots and the two-second budget. Prioritize renewals over new service requests. Disable retries. Cancel on owner loss and close idle connections at shutdown.
 
