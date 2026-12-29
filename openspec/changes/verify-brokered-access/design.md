@@ -2,7 +2,7 @@
 
 The existing hardware tests exercise real SSH against disposable guests. Additional checks require a controlled upstream, a real workload agent and an isolated relationship store.
 
-Prerequisites — [add-host-spiffe-egress](../add-host-spiffe-egress/proposal.md) and [add-openfga-authorization](../add-openfga-authorization/proposal.md).
+Prerequisites — [add-host-spiffe-egress](../archive/2026-12-23-add-host-spiffe-egress/proposal.md) and [add-openfga-authorization](../add-openfga-authorization/proposal.md).
 
 ## Goals / Non-Goals
 

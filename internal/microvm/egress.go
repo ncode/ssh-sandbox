@@ -10,10 +10,12 @@ import (
 
 	"github.com/ncode/ssh-sandbox/internal/guestconfig"
 	"github.com/ncode/ssh-sandbox/internal/proxy"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"golang.org/x/crypto/ssh"
 )
 
 type Service struct {
+	Peer    spiffeid.ID
 	Address string
 	Port    uint16
 	TLS     *tls.Config
@@ -89,6 +91,16 @@ func (c *connection) connect(parent context.Context, inner ssh.Conn, open ssh.Ne
 		open.Reject(ssh.Prohibited, "service unavailable")
 		return
 	}
+	config := service.TLS
+	var bound *binding
+	if !service.Peer.IsZero() {
+		bound, config = c.broker.access.Workload.bind(service.Peer)
+		if bound == nil {
+			open.Reject(ssh.ConnectionFailed, "service unavailable")
+			return
+		}
+		defer context.AfterFunc(bound.material.trust, cancel)()
+	}
 	dial, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	raw, err := new(net.Dialer).DialContext(dial, "tcp", service.Address)
@@ -99,9 +111,16 @@ func (c *connection) connect(parent context.Context, inner ssh.Conn, open ssh.Ne
 	defer raw.Close()
 	interrupt := context.AfterFunc(ctx, func() { raw.Close() })
 	defer interrupt()
-	upstream := tls.Client(raw, service.TLS)
+	upstream := tls.Client(raw, config)
 	err = upstream.HandshakeContext(dial)
 	stop()
+	if bound != nil {
+		if !bound.sent || !bound.valid() || bound.source.current.Load() != bound.material {
+			err = errIdentity
+		}
+		timer := time.AfterFunc(time.Until(bound.expiry), cancel)
+		defer timer.Stop()
+	}
 	if err != nil || ctx.Err() != nil || !grant.valid() || !c.login.valid() {
 		open.Reject(ssh.ConnectionFailed, "service unavailable")
 		return
@@ -113,7 +132,7 @@ func (c *connection) connect(parent context.Context, inner ssh.Conn, open ssh.Ne
 	if err != nil {
 		return
 	}
-	if ctx.Err() != nil || !grant.valid() || !c.login.valid() {
+	if !bound.valid() || ctx.Err() != nil || !grant.valid() || !c.login.valid() {
 		ch.Close()
 		return
 	}
@@ -122,7 +141,7 @@ func (c *connection) connect(parent context.Context, inner ssh.Conn, open ssh.Ne
 	drained := make(chan struct{})
 	go func() { ssh.DiscardRequests(requests); close(drained); cancel() }()
 	finished := make(chan struct{})
-	go func() { proxy.Stream(ch, &serviceConn{upstream, grant, c.login}); close(finished) }()
+	go func() { proxy.Stream(ch, &serviceConn{upstream, grant, c.login, bound}); close(finished) }()
 	select {
 	case <-finished:
 	case <-ctx.Done():
@@ -138,17 +157,18 @@ func (c *connection) connect(parent context.Context, inner ssh.Conn, open ssh.Ne
 type serviceConn struct {
 	*tls.Conn
 	grant, login *lease
+	bound        *binding
 }
 
 func (c *serviceConn) Write(p []byte) (int, error) {
-	if !c.grant.valid() || !c.login.valid() {
+	if !c.bound.valid() || !c.grant.valid() || !c.login.valid() {
 		return 0, context.Canceled
 	}
 	return c.Conn.Write(p)
 }
 func (c *serviceConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	if !c.grant.valid() || !c.login.valid() {
+	if !c.bound.valid() || !c.grant.valid() || !c.login.valid() {
 		return 0, context.Canceled
 	}
 	return n, err

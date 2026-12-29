@@ -22,5 +22,5 @@ None.
 
 Extend scripts, Makefile, packaged verification and documentation with an opt-in suite isolated from default builds. No changes to normal hardware test prerequisites.
 
-Prerequisites — [add-host-spiffe-egress](../add-host-spiffe-egress/proposal.md) and [add-openfga-authorization](../add-openfga-authorization/proposal.md).
+Prerequisites — [add-host-spiffe-egress](../archive/2026-12-23-add-host-spiffe-egress/proposal.md) and [add-openfga-authorization](../add-openfga-authorization/proposal.md).
 See the [delivery sequence](../../brokered-access.md).

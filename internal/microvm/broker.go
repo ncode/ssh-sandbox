@@ -19,6 +19,7 @@ import (
 )
 
 type Access struct {
+	Workload *Workload
 	Services map[string]Service
 	Sandbox  string
 	Keys     map[string]string
@@ -67,6 +68,11 @@ func (s *Server) EnableAccess(ctx context.Context, a *Access, account guestconfi
 		return err
 	}
 	log.Printf("Access SSH host key fingerprint: %s", ssh.FingerprintSHA256(signer.PublicKey()))
+	if a.Workload != nil {
+		if err := a.Workload.start(ctx); err != nil {
+			return err
+		}
+	}
 	s.broker = newBroker(a, account, payload, signer)
 
 	return nil
