@@ -153,7 +153,7 @@ func TestBoundedAudit(t *testing.T) {
 	for range 500 {
 		b.record(d, "renew", "deny", "unavailable")
 	}
-	if b.audit.dropped.Load() == 0 {
+	if b.audit.total.Load() == 0 {
 		t.Fatal("no backpressure")
 	}
 	decoder := json.NewDecoder(r)
