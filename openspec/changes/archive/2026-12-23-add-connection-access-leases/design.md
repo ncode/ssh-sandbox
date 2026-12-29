@@ -2,7 +2,7 @@
 
 One connection can outlive individual terminals and multiplex many processes. The host needs a single authority record covering boot, setup, idle periods and service traffic.
 
-Prerequisites — [add-brokered-ssh-admission](../archive/2026-12-23-add-brokered-ssh-admission/proposal.md).
+Prerequisites — [add-brokered-ssh-admission](../2026-12-23-add-brokered-ssh-admission/proposal.md).
 
 ## Goals / Non-Goals
 

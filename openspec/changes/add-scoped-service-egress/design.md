@@ -2,7 +2,7 @@
 
 The guest has IPv4 loopback and an authenticated SSH transport over a private worker endpoint. A second globally addressed vsock listener would require new routing and peer binding on two virtualization backends.
 
-Prerequisites — [add-connection-access-leases](../add-connection-access-leases/proposal.md).
+Prerequisites — [add-connection-access-leases](../archive/2026-12-23-add-connection-access-leases/proposal.md).
 
 ## Goals / Non-Goals
 

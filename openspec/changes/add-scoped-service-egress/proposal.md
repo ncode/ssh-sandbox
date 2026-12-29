@@ -22,5 +22,5 @@ None.
 
 Update guestbootstrap, the host SSH bridge, config and transport tests on both backends. Upstreams must enforce application permissions.
 
-Prerequisites — [add-connection-access-leases](../add-connection-access-leases/proposal.md).
+Prerequisites — [add-connection-access-leases](../archive/2026-12-23-add-connection-access-leases/proposal.md).
 See the [delivery sequence](../../brokered-access.md).

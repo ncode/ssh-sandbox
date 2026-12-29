@@ -220,3 +220,9 @@ access:
 Each principal needs a distinct raw public key. The login list grants access to the configured guest username. Restart to change enrollment. The host can inspect plaintext and verifies the client before starting a VM. Pending handshakes share the VM limit and have 30 seconds to authenticate. Up to 16 concurrent sessions share a connection and guest. Forwarding is disabled.
 
 Use a separate listener address for rollout. Independently verify the logged access fingerprint before enrolling it in known hosts. The access key lives in the sibling `ssh-sandbox-access` configuration directory and follows the same backup and rotation procedure as the relay key. Only disposable SSH credentials enter guest boot images in this mode. To roll back, drain and stop the access listener and restore the original configuration and pinned relay identity. Never disable host key verification.
+
+### Access decisions and expiration
+
+The host checks each verified login before boot and renews it after 20 seconds, including while idle. Checks have a two-second budget. A denial, timeout or expired lease ends the affected access. Each allow lasts at most 30 seconds from check dispatch. Data already sent and completed operations cannot be recalled. Static policy is fixed at startup. Stop the serving process to revoke access immediately, verify guest teardown, and restart with the updated policy.
+
+The broker emits best-effort JSON audit records on standard error. Keep these records private. The random connection ID links a principal alias to decisions and teardown. A revision identifies the policy generation. A full 256-record queue drops events instead of blocking cleanup. The next delivered records report drop counts.
