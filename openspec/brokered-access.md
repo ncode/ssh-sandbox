@@ -1,10 +1,10 @@
 # Brokered access for disposable SSH guests
 
-These proposals describe an opt-in deployment. The existing relay remains the default. No step grants a guest a workload key, an agent socket, a general network route or the ability to choose its principal. The host authenticates the user, checks access and owns every upstream connection. A workload certificate identifies the broker to its peer. Host events associate that connection with a human or automation principal.
+Brokered access is experimental and opt-in. The existing relay remains the default. No step grants a guest a workload key, an agent socket, a general network route or the ability to choose its principal. The host authenticates the user, checks access and owns every upstream connection. A workload certificate identifies the broker to its peer. Host events associate that connection with a human or automation principal.
 
 ## Delivery sequence
 
-Each row links to an independently tracked change. Apply in dependency order. Steps 4 and 5 can proceed independently after step 3. Keep the new mode experimental until step 6 passes.
+Each row links to an independently tracked change in dependency order. Steps 4 and 5 share the service broker from step 3. See the [acceptance record](access-acceptance.md) for measured results and the [operator runbook](../README.md#broker-acceptance-and-rollback) for deployment checks.
 
 | Step | Change | Depends on | Exit condition | Review findings |
 | --- | --- | --- | --- | --- |
@@ -13,7 +13,7 @@ Each row links to an independently tracked change. Apply in dependency order. St
 | 3 | [Service egress](changes/archive/2026-12-23-add-scoped-service-egress/proposal.md) | 2 | One fixed TLS upstream works while hostile opens cause zero unauthorized dials | 3, 6, 7, 11 |
 | 4 | [Host SPIFFE](changes/archive/2026-12-23-add-host-spiffe-egress/proposal.md) | 3 | A real agent rotates credentials without exporting them to guests | 2, 4, 12 |
 | 5 | [OpenFGA](changes/archive/2026-12-23-add-openfga-authorization/proposal.md) | 3 | A relationship removal closes active access within the lease bound after visibility | 4, 5, 11 |
-| 6 | [Acceptance and rollout](changes/verify-brokered-access/proposal.md) | 4, 5 | All platform, provider and rollback checks have sanitized evidence | 1–12 |
+| 6 | [Acceptance and rollout](changes/archive/2026-12-28-verify-brokered-access/proposal.md) | 4, 5 | All platform, provider and rollback checks have sanitized evidence | 1–12 |
 
 ## Trust boundary
 
@@ -25,9 +25,9 @@ Assume a malicious client, image, installer, repository, concurrent tenant and g
 4. For each inner service channel, check the exact route against host policy. The host opens TLS or SPIFFE mTLS, relays bytes and renews the login and stream leases separately.
 5. On grant loss stop forwarding. On connection loss retire the entire owner. Never authorize a replacement worker using a stale grant. A disconnected terminal alone does not close a multiplexed connection.
 
-## Proposed configuration contract
+## Configuration contract
 
-The following fragments describe future configuration. Merge the first under the existing microvm settings in place of ssh_public_key. All names, reserved documentation addresses and paths are examples. Use dedicated upstreams that can safely accept arbitrary requests from the authorized workload.
+Merge the access mapping into the existing microvm settings in place of ssh_public_key. All names, reserved documentation addresses and paths are examples. Use dedicated upstreams that can safely accept arbitrary requests from the authorized workload.
 
 ```yaml
 microvm:

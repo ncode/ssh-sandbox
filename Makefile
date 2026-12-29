@@ -36,10 +36,14 @@ test-vm:
 	@test "$(GOOS)" = darwin || test "$(GOOS)" = linux || { echo 'test-vm requires a supported macOS or Linux host' >&2; exit 1; }
 	@test -n "$(VM_KERNEL)" && test -n "$(VM_IMAGE)" || { echo 'set VM_KERNEL to a compatible guest kernel and VM_IMAGE to an Alpine image matching the host architecture' >&2; exit 1; }
 	$(MAKE) build
+	$(call run_vm_tests)
+
+define run_vm_tests
 	@binary="$(BINARY)"; kernel="$(VM_KERNEL)"; \
 	case "$$binary" in /*) ;; *) binary="$$PWD/$$binary";; esac; \
 	case "$$kernel" in /*) ;; *) kernel="$$PWD/$$kernel";; esac; \
-	$(HOST_ENV) SSHVM_TEST_BINARY="$$binary" SSHVM_TEST_KERNEL="$$kernel" SSHVM_TEST_IMAGE="$(VM_IMAGE)" python3 scripts/test-vm.py
+	$(HOST_ENV) SSHVM_TEST_BINARY="$$binary" SSHVM_TEST_KERNEL="$$kernel" SSHVM_TEST_IMAGE="$(VM_IMAGE)" python3 scripts/test-vm.py $(1)
+endef
 
 release-check:
 	@test "$(GOOS)/$(GOARCH)" = "$$(go env GOHOSTOS)/$$(go env GOHOSTARCH)" || { echo 'release-check requires a native build'; exit 1; }
@@ -51,3 +55,9 @@ release-check:
 	{ echo 'set VM_KERNEL and its matching VM_KERNEL_SHA256' >&2; exit 1; }; \
 	chmod 0400 "$$stage/kernel"; \
 	$(MAKE) test-vm VM_KERNEL="$$stage/kernel"
+
+.PHONY: test-access
+test-access:
+	@test -S "$(ACCESS_SOCKET)" && test -f "$(ACCESS_CA)" && test -f "$(ACCESS_TOKEN)" && test -n "$(ACCESS_FGA)" && test -f "$(VM_KERNEL)" && test -n "$(VM_IMAGE)" || { echo 'incomplete access fixtures'; exit 1; }
+	$(MAKE) build
+	$(call run_vm_tests,--access)

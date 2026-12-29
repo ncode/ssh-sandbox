@@ -1,0 +1,24 @@
+# Broker acceptance record
+
+The opt-in suite requires both hardware paths. A missing row, failed control, unobserved rotation or failed cleanup blocks acceptance. Repeat after changing the broker, guest bootstrap, provider versions, model or virtualization backend. Keep raw logs and fixture identities private.
+
+The December 28, 2026 run used Apple silicon virtualization and nested Linux ARM64 KVM with Cloud Hypervisor 55.0. The workload fixture used SPIRE 1.17.0 with two-minute leaves. The policy fixture used OpenFGA 1.23.1 in memory. Each row covers simultaneous SSH principals, a terminal, command execution and two distinct service transports. Each positive control returned a 26-byte random marker per transport. Denial counts come from upstream TCP accepts between paired positive controls.
+
+| Backend | Root | Policy | TLS | SPIFFE mTLS | Denied dials | Last client data / closure | Teardown |
+| --- | --- | --- | --- | --- | ---: | --- | --- |
+| macOS ARM64 | RAM | Static | Pass | Pass | 0 | N/A | Pass |
+| macOS ARM64 | RAM | OpenFGA | Pass | Pass | 0 | 19.873 s / 19.893 s | Pass |
+| macOS ARM64 | ext4 | Static | Pass | Pass | 0 | N/A | Pass |
+| macOS ARM64 | ext4 | OpenFGA | Pass | Pass | 0 | 19.859 s / 19.878 s | Pass |
+| Linux ARM64 | RAM | Static | Pass | Pass | 0 | N/A | Pass |
+| Linux ARM64 | RAM | OpenFGA | Pass | Pass | 0 | 19.878 s / 19.897 s | Pass |
+| Linux ARM64 | ext4 | Static | Pass | Pass | 0 | N/A | Pass |
+| Linux ARM64 | ext4 | OpenFGA | Pass | Pass | 0 | 19.857 s / 19.877 s | Pass |
+
+Times begin after an independent higher-consistency check observed membership deletion. The test records the final SSH output write and completion of the streaming command after upstream disconnect. The maximum observed closure was 19.897 seconds against a 30-second limit. Replication delay and operations already accepted by an upstream remain outside that guarantee.
+
+Both runs observed real client leaf rotation. Separate synthetic Workload API snapshots tested issuer replacement and disconnect while a reader stalled. Removing service membership left the other route and both shells usable. Interrupting the policy path closed both logins. Removing one login left the other principal connected.
+
+Two isolated test guests claimed readiness before and during setup. Neither could reach a service before the first command request. During setup each could use only its own grant. Each attempt to use the other principal's grant resulted in zero upstream connections. When the first guest disconnected, the second retained its own route and remained unable to use the first. The packaged release excluded the test peer marker.
+
+Both runs passed overload, parent interruption, worker loss, capacity recovery and offline relay rollback with the original host pin. Review the [operator runbook](../README.md#broker-acceptance-and-rollback) before rollout.

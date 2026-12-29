@@ -43,6 +43,29 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func serviceTestIP(t *testing.T) net.IP {
+	var ip net.IP
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+			ip = n.IP
+			break
+		}
+	}
+	if ip == nil {
+		if os.Getenv("SSHVM_ACCESS_TEST") != "1" {
+			t.Attr("fixture", "no-private-ipv4")
+			t.Skip("no private IPv4 service fixture")
+		}
+		t.Attr("access", "no private IPv4 service fixture")
+		t.Fatal("service test requires a private IPv4 interface")
+	}
+	return ip
+}
+
 func TestRealGuestSessions(t *testing.T) {
 	binary, kernel, image := os.Getenv("SSHVM_TEST_BINARY"), os.Getenv("SSHVM_TEST_KERNEL"), os.Getenv("SSHVM_TEST_IMAGE")
 	if binary == "" && kernel == "" && image == "" {
@@ -70,20 +93,7 @@ func TestRealGuestSessions(t *testing.T) {
 	scratch := t.TempDir()
 	fixture := realGuestImage(t, ctx, image, scratch)
 	t.Run("broker-egress", func(t *testing.T) {
-		var ip net.IP
-		addrs, err := net.InterfaceAddrs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, a := range addrs {
-			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
-				ip = n.IP
-				break
-			}
-		}
-		if ip == nil {
-			t.Fatal("service test requires a private IPv4 interface")
-		}
+		ip := serviceTestIP(t)
 		var hits atomic.Int32
 		path := "/" + rand.Text()
 		endpoint := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,10 +106,11 @@ func TestRealGuestSessions(t *testing.T) {
 			io.WriteString(w, "ready")
 		}))
 		endpoint.Listener.Close()
-		endpoint.Listener, err = net.ListenTCP("tcp4", &net.TCPAddr{IP: ip})
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip})
 		if err != nil {
 			t.Fatal("test service bind failed")
 		}
+		endpoint.Listener = localFixtureListener{listener, ip}
 		endpoint.StartTLS()
 		defer endpoint.Close()
 		ca := filepath.Join(t.TempDir(), "ca.pem")
@@ -986,7 +997,10 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 	identityDir := fixtureIdentityDir(home)
 	if access, ok := vm["access"].(map[string]any); ok {
 		delete(vm, "ssh_public_key")
-		access["principals"] = []map[string]string{{"id": "reader", "public_key": keyPath}}
+		access = maps.Clone(access)
+		vm["access"] = access
+		extra, _ := access["principals"].([]map[string]string)
+		access["principals"] = append([]map[string]string{{"id": "reader", "public_key": keyPath}}, extra...)
 		identityDir += "-access"
 	}
 	writeFixtureJSON(t, config, map[string]any{"microvm": vm})
