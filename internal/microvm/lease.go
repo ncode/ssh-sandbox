@@ -56,6 +56,8 @@ func newAudit(w io.Writer) *auditLog {
 			e.Dropped = a.dropped.Swap(0)
 			if enc.Encode(e) != nil {
 				a.dropped.Add(e.Dropped + 1)
+				// Encoder retains write errors even after the sink recovers.
+				enc = json.NewEncoder(w)
 			}
 		}
 	}()

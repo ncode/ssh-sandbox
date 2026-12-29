@@ -225,7 +225,9 @@ Use a separate listener address for rollout. Independently verify the logged acc
 
 The host checks each verified login before boot and renews it after 20 seconds, including while idle. Checks have a two-second budget. A denial, timeout or expired lease ends the affected access. Each allow lasts at most 30 seconds from check dispatch. Data already sent and completed operations cannot be recalled. Static policy is fixed at startup. Stop the serving process to revoke access immediately, verify guest teardown, and restart with the updated policy.
 
-The broker emits best-effort JSON audit records on standard error. Keep these records private. The random connection ID links a principal alias to decisions and teardown. A revision identifies the policy generation. A full 256-record queue drops events instead of blocking cleanup. The next delivered records report drop counts.
+The broker emits best-effort JSON audit records on standard error. Keep these records private. Once SSH authentication succeeds, a random connection ID links a principal alias to decisions and teardown. Failed handshakes leave both fields empty. A full 256-record queue drops events so cleanup can proceed. The next delivered record reports accumulated losses in `Dropped`.
+
+For static policy, `Revision` is a fresh generation for each broker startup. For OpenFGA, it is the pinned authorization model ID, including on failures. A revision alone does not establish that a Check ran. Restarts and relationship edits can preserve the model ID while decisions change. Keep the provider's relationship history and deployment records separately. Earlier binaries use a startup generation for both modes, so consult the deployed version when comparing records across upgrades or rollbacks.
 
 ### Fixed TLS services
 

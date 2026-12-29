@@ -23,6 +23,11 @@ const testID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 
 func testPolicy(t *testing.T, handler http.HandlerFunc) *OpenFGA {
 	t.Helper()
+	return testPolicyModel(t, testID, handler)
+}
+
+func testPolicyModel(t *testing.T, model string, handler http.HandlerFunc) *OpenFGA {
+	t.Helper()
 	s := httptest.NewTLSServer(handler)
 	t.Cleanup(s.Close)
 	roots := x509.NewCertPool()
@@ -31,7 +36,7 @@ func testPolicy(t *testing.T, handler http.HandlerFunc) *OpenFGA {
 	if err := os.WriteFile(path, []byte(rand.Text()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := NewOpenFGA(s.URL, testID, testID, path, roots)
+	f, err := NewOpenFGA(s.URL, testID, model, path, roots)
 	if err != nil {
 		t.Fatal(err)
 	}

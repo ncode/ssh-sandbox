@@ -71,6 +71,9 @@ func TestServiceChannels(t *testing.T) {
 	}
 	defer stall.Close()
 	b, cfg := testBroker(t)
+	var audit bytes.Buffer
+	b.audit = newAudit(&audit)
+	t.Cleanup(b.audit.shutdown)
 	b.access.Connect = map[string]map[string]bool{}
 	b.access.Services = map[string]Service{
 		"stall": {Address: stall.Addr().String(), TLS: good.TLS}, "one": good, "denied": good,
@@ -108,7 +111,7 @@ func TestServiceChannels(t *testing.T) {
 		t.Fatal("missing peer")
 	}
 	defer guest.Close()
-	c := &connection{broker: b, decision: decision{Principal: "reader", Sandbox: "demo"}}
+	c := &connection{broker: b, decision: decision{Principal: "reader", Sandbox: "demo", Connection: "owner"}}
 	c.login = b.grant(ctx, cancel, c.decision)
 	go c.activate(ctx, global)
 	go c.serveStreams(ctx, sshConn, opens)
@@ -210,5 +213,15 @@ func TestServiceChannels(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("stalled handshake survived cancellation")
+	}
+	var opened, closed bool
+	for _, e := range readAudit(t, b, &audit) {
+		if e.Action == "stream" && e.Service == "one" && e.Connection == c.Connection {
+			opened = opened || e.Outcome == "open"
+			closed = closed || e.Outcome == "closed"
+		}
+	}
+	if !opened || !closed {
+		t.Fatal("missing attributed stream events")
 	}
 }
