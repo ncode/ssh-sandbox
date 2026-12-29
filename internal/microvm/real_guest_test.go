@@ -67,6 +67,97 @@ func TestRealGuestSessions(t *testing.T) {
 	defer cancel()
 	scratch := t.TempDir()
 	fixture := realGuestImage(t, ctx, image, scratch)
+	for _, disk := range []uint64{0, 512} {
+		t.Run(fmt.Sprintf("broker-%d", disk), func(t *testing.T) {
+			access := map[string]any{"sandbox": "build", "policy": map[string]any{"static": map[string]any{"login": []string{"reader"}}}}
+			svc, err := launchService(t, ctx, binary, kernel, fixture, t.TempDir(), disk, 768, 1, map[string]any{"access": access})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := svc.connect(t)
+			checkRealGuest(t, client)
+		})
+	}
+	for _, phase := range []string{"boot", "output"} {
+		t.Run("broker-interrupt-"+phase, func(t *testing.T) {
+			selected := fixture
+			if phase == "boot" {
+				ref, err := name.ParseReference(fixture)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base, err := remote.Image(ref, remote.WithContext(ctx))
+				if err != nil {
+					t.Fatal(err)
+				}
+				selected = shellFixture(t, ctx, base, "", "#!/bin/busybox sh\nexec /bin/busybox sleep 15\n", 0755)
+			}
+			access := map[string]any{"sandbox": "build", "policy": map[string]any{"static": map[string]any{"login": []string{"reader"}}}}
+			svc, err := launchService(t, ctx, binary, kernel, selected, t.TempDir(), 512, 768, 1, map[string]any{"access": access})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.DialTimeout("tcp", svc.address, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := svc.login(t, conn)
+			g := observeWorker(t, svc, conn)
+			deadline := time.Now().Add(5 * time.Second)
+			if phase == "boot" {
+				opened := make(chan error, 1)
+				go func() { _, err := client.NewSession(); opened <- err }()
+				select {
+				case <-opened:
+					t.Fatal("session finished before readiness")
+				case <-time.After(100 * time.Millisecond):
+				}
+				client.Close()
+				select {
+				case err := <-opened:
+					if err == nil {
+						t.Fatal("opened before readiness")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("open survived disconnect")
+				}
+			} else {
+				session, err := client.NewSession()
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := session.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := session.Start("yes"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.CopyN(io.Discard, out, 1<<20); err != nil {
+					t.Fatal(err)
+				}
+				deadline = time.Now().Add(5 * time.Second)
+				if err := terminateOwner(g.worker); err != nil {
+					t.Fatal(err)
+				}
+				stopped := make(chan struct{})
+				go func() { client.Wait(); close(stopped) }()
+				select {
+				case <-stopped:
+				case <-time.After(time.Until(deadline)):
+					t.Fatal("client survived worker loss")
+				}
+			}
+			if err := g.assertTeardown(deadline, svc.stopObservedService); err != nil {
+				t.Fatal(err)
+			}
+			next, err := dialReplacement(svc.address, deadline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.login(t, next).Close()
+		})
+	}
 	for _, mode := range []string{"copy", "install", "timeout", "failure"} {
 		t.Run("dotfiles-"+mode, func(t *testing.T) {
 			dir := t.TempDir()
@@ -811,6 +902,12 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 	for _, opts := range settings {
 		maps.Copy(vm, opts)
 	}
+	identityDir := fixtureIdentityDir(home)
+	if access, ok := vm["access"].(map[string]any); ok {
+		delete(vm, "ssh_public_key")
+		access["principals"] = []map[string]string{{"id": "reader", "public_key": keyPath}}
+		identityDir += "-access"
+	}
 	writeFixtureJSON(t, config, map[string]any{"microvm": vm})
 	logPath := filepath.Join(configDir, "service.log")
 	logs, err := os.Create(logPath)
@@ -860,7 +957,7 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		}
 		for _, line := range strings.Split(string(logs), "\n") {
 			if _, addr, ok := strings.Cut(line, "listening for SSH connections on "); ok {
-				host, err := os.ReadFile(filepath.Join(fixtureIdentityDir(home), canonicalKey))
+				host, err := os.ReadFile(filepath.Join(identityDir, canonicalKey))
 				if err != nil {
 					return nil, err
 				}

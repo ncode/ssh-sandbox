@@ -24,4 +24,4 @@ The encrypted relay leaves the host unable to verify who is requesting external 
 Change cmd/serve.go, host identity storage, internal/microvm admission, boot archive construction and SSH handling. Operators enabling access must enroll a distinct fingerprint.
 
 Prerequisites — None.
-See the [delivery sequence](../../brokered-access.md).
+See the [delivery sequence](../../../brokered-access.md).

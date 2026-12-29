@@ -12,6 +12,8 @@ def main():
                 "TestRealGuestSessions/ext4", "TestRealGuestSessions/ram",
                 "TestRealGuestSessions/ext4/writable-root-isolation",
                 "TestRealGuestSessions/ram/writable-root-isolation"}
+    required.update("TestRealGuestSessions/broker-" + suffix
+                    for suffix in ("0", "512", "interrupt-boot", "interrupt-output"))
     command = ["go", "test", "-json", "-count=1", "-run",
                "^(TestRealGuestSessions|TestPackagedKernelPreflight)$", target]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as test:

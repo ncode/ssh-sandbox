@@ -201,3 +201,22 @@ Pull requests and pushes to `master` run on standard GitHub-hosted runners. CI r
 ### Release verification
 
 Before publishing a release, run `make release-check` for the candidate revision on both an Apple silicon Mac and a Linux KVM host. Set `VM_KERNEL` to a compatible local kernel, `VM_KERNEL_SHA256` to its expected checksum recorded with the fixture, and `VM_IMAGE` to a matching Alpine image reference pinned by digest. The target copies the kernel into a private temporary directory, verifies that copy against the supplied digest, builds the release executable for the native host, and boots the verified copy in both storage modes. The target requires explicit passes for kernel preflight, both storage modes, and writable-root isolation on two independent SSH connections in each mode. A test filter that omits a required case fails verification. Require both native runs to pass before publishing.
+
+## Experimental host-authenticated SSH
+
+For a login-only broker, remove `microvm.ssh_public_key` and add this mapping under `microvm`. Use a YAML or JSON file with unique fields, no aliases and offline mode disabled.
+
+```yaml
+access:
+  sandbox: build
+  principals:
+    - id: reader
+      public_key: /example/reader.pub
+  policy:
+    static:
+      login: [reader]
+```
+
+Each principal needs a distinct raw public key. The login list grants access to the configured guest username. Restart to change enrollment. The host can inspect plaintext and verifies the client before starting a VM. Pending handshakes share the VM limit and have 30 seconds to authenticate. Up to 16 concurrent sessions share a connection and guest. Forwarding is disabled.
+
+Use a separate listener address for rollout. Independently verify the logged access fingerprint before enrolling it in known hosts. The access key lives in the sibling `ssh-sandbox-access` configuration directory and follows the same backup and rotation procedure as the relay key. Only disposable SSH credentials enter guest boot images in this mode. To roll back, drain and stop the access listener and restore the original configuration and pinned relay identity. Never disable host key verification.
