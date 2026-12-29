@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -41,10 +40,10 @@ func buildAccessPeer(t *testing.T, ctx context.Context, release string) string {
 	}
 	overlay := filepath.Join(dir, "overlay.json")
 	run := func(linux bool, name string, args ...string) {
-		cmd := exec.CommandContext(ctx, name, args...)
+		cmd := fixtureCommand(ctx, name, args...)
 		cmd.Dir = "../.."
 		if linux {
-			cmd.Env = append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0")
+			cmd.Env = append(cmd.Environ(), "GOOS=linux", "CGO_ENABLED=0")
 		}
 		if err := cmd.Run(); err != nil {
 			t.Fatal("test peer build", err)

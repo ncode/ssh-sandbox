@@ -28,7 +28,7 @@ func observePID(pid int) (processID, error) {
 
 func nativeBackend(ctx context.Context, g observedGuest) (processID, error) {
 	// The per-VM XPC process holds this guest's private disk independently of the worker.
-	output, err := exec.CommandContext(ctx, "lsof", "-nP", "-t", "--", filepath.Join(g.state, "rootfs.ext4")).Output()
+	output, err := fixtureCommand(ctx, "lsof", "-nP", "-t", "--", filepath.Join(g.state, "rootfs.ext4")).Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 && ctx.Err() == nil {
 		return processID{}, nil
@@ -48,7 +48,7 @@ func nativeBackend(ctx context.Context, g observedGuest) (processID, error) {
 		if err != nil {
 			return processID{}, err
 		}
-		name, err := exec.CommandContext(ctx, "ps", "-p", v, "-o", "comm=").Output()
+		name, err := fixtureCommand(ctx, "ps", "-p", v, "-o", "comm=").Output()
 		if err != nil {
 			if errors.As(err, &exit) && exit.ExitCode() == 1 {
 				continue
@@ -63,7 +63,7 @@ func nativeBackend(ctx context.Context, g observedGuest) (processID, error) {
 }
 
 func workerStatePath(ctx context.Context, pid int) (string, error) {
-	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-Fn").Output()
+	out, err := fixtureCommand(ctx, "lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-Fn").Output()
 	if err != nil {
 		return "", err
 	}

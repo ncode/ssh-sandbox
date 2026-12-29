@@ -11,6 +11,9 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from test_access import sample_row
+from access_report import ROWS, check_observations
+
 
 def verify(package, guest, machine):
     data = package.read_bytes()
@@ -38,6 +41,8 @@ test-vm:
 	@test "$$FAIL_SUITE" != yes
 """
     (src / "Makefile").write_text(Path("Makefile").read_text() + recipe)
+    (src / "scripts").mkdir()
+    shutil.copyfile("scripts/vm_inputs.py", src / "scripts/vm_inputs.py")
     digest = hashlib.sha256(b"approved").hexdigest()
     for checksum, fail_suite in [(digest, False), (digest, True), ("0" * 64, False)]:
         kernel.write_bytes(b"approved")
@@ -147,7 +152,7 @@ exec "$REAL_GO" "$@"
                          "TestRealGuestSessions/ram/writable-root-isolation"]
     access = common + ["TestAccessMatrix", "TestRealGuestSessions/worker-loss"]
     access.extend("TestAccessMatrix/" + name for name in (
-        "relay", "parent-loss", "watch-faults", "early-activation", "offline-rollback",
+        "providers", "relay", "parent-loss", "watch-faults", "early-activation", "offline-rollback",
         "static-0", "static-512", "remote-0", "remote-512"))
     # Exercise Go's actual -run matching before substituting event streams.
     selector = src / "selection"
@@ -158,14 +163,16 @@ exec "$REAL_GO" "$@"
         sample.append("func " + parent + "(t *testing.T) {")
         for name in access:
             if name.startswith(parent + "/"):
-                sample.append('t.Run("' + name.split("/")[1] + '", func(t *testing.T) {})')
+                body = 't.Attr("access_row", `' + json.dumps(sample_row(name)) + '`)' if name in ROWS else ''
+                sample.append('t.Run("' + name.split("/")[1] + '", func(t *testing.T) {' + body + '})')
         if parent == "TestRealGuestSessions":
             sample.append('t.Run("unrelated", func(t *testing.T) { t.Fatal("wrong selection") })')
         sample.append("}")
     (target / "selection_test.go").write_text("\n".join(sample))
     selected = subprocess.check_output([sys.executable, src / "scripts/test-vm.py", "--access"],
                                        cwd=selector, text=True)
-    if set(selected.splitlines()) != {name + " pass" for name in access}:
+    check_observations(json.loads(selected))
+    if set(json.loads(selected)["cases"]) != set(access):
         raise AssertionError("incorrect access test selection")
     results = work / "events.jsonl"
 
@@ -194,6 +201,10 @@ exec "$REAL_GO" "$@"
             ("wrong package", [dict(r, Package="unrelated") for r in passes], 0, False),
             ("test process failed", passes, 1, False),
         ]:
+            if flags:
+                attrs = [dict(Action="attr", Package=package, Test=name, Key="access_row",
+                              Value=json.dumps(sample_row(name))) for name in ROWS]
+                records = attrs + records + [dict(Action="pass", Package=package)]
             events([dict(Action="output", Package=package, Test=egress, Output="raw diagnostic"),
                     dict(Action="attr", Package=package, Test=egress, Key="access", Value="fixture outcome"),
                     *records])
@@ -209,10 +220,10 @@ exec "$REAL_GO" "$@"
                 raise AssertionError("incorrect VM test result: " + description + result.stderr)
             if description in required and description not in result.stderr:
                 raise AssertionError("missing test name in release diagnostic: " + description)
-            if flags and "raw diagnostic" in result.stdout + result.stderr:
+            if flags and any(text in result.stdout + result.stderr for text in ("raw diagnostic", "fixture outcome")):
                 raise AssertionError("access report included raw output")
-            if flags and success and "fixture outcome" not in result.stdout:
-                raise AssertionError("access report omitted measured outcomes")
+            if flags and success:
+                check_observations(json.loads(result.stdout))
     # Use actual amd64 hosts with a missing guest and a substituted arm64 guest.
     env = dict(os.environ, GOOS="linux", GOARCH="amd64", CGO_ENABLED="0")
     overlay = work / "wrong.json"

@@ -29,6 +29,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+      - run: python3 -B scripts/test_access.py
       - run: go vet ./...
       - run: go test -race ./...
       - if: matrix.runner == 'ubuntu-24.04'
@@ -57,20 +58,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - name: Prepare KVM and pinned guest fixtures
-        working-directory: ${{ runner.temp }}
-        run: |
-          test -c /dev/kvm
-          echo "KERNEL==\"kvm\", OWNER:=\"$(id -u)\", MODE:=\"0600\"" | sudo tee /etc/udev/rules.d/99-ci-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --sysname-match=kvm --action=add
-          sudo udevadm settle
-          test -w /dev/kvm
-          curl -fL --retry 3 -o cloud-hypervisor https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static
-          echo 'ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59  cloud-hypervisor' | sha256sum --check
-          sudo install -m 0755 cloud-hypervisor /usr/local/bin/cloud-hypervisor
-          curl -fL --retry 3 -o vmlinux https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64
-          echo "$VM_KERNEL_SHA256  vmlinux" | sha256sum --check
+      - uses: ./.github/actions/prepare-kvm
       - name: Boot the release package and run SSH sessions
         run: make release-check VM_KERNEL="$RUNNER_TEMP/vmlinux"
       - name: Verify live cgroup memory admission and mount identity
