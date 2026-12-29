@@ -53,14 +53,15 @@ func serveSSH(account guestconfig.Account) error {
 			return err
 		}}
 	}
+	var services guestServices
 	srv := &server.Server{
 		HostSigners: []server.Signer{signer},
 		PublicKeyHandler: func(ctx server.Context, provided server.PublicKey) bool {
 			return ctx.User() == account.Username && server.KeysEqual(key, provided)
 		},
 		ChannelHandlers: map[string]server.ChannelHandler{
-			"session": func(_ *server.Server, _ *ssh.ServerConn, ch ssh.NewChannel, parent server.Context) {
-				handleSessionChannel(parent, ch, account, setup)
+			"session": func(_ *server.Server, conn *ssh.ServerConn, ch ssh.NewChannel, parent server.Context) {
+				handleSessionChannel(parent, ch, account, setup, func() error { return services.activate(parent, conn, account.Services) })
 			},
 		},
 	}
@@ -131,7 +132,7 @@ func allocateTerminal(payload []byte) (*guestTerminal, error) {
 	return t, nil
 }
 
-func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account guestconfig.Account, setup *guestSetup) {
+func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account guestconfig.Account, setup *guestSetup, activate func() error) {
 	session, requests, err := ch.Accept()
 	if err != nil {
 		return
@@ -177,6 +178,11 @@ func handleSessionChannel(parent context.Context, ch ssh.NewChannel, account gue
 			}
 			pending, err := setup.wait(parent, requests, resize)
 			if err != nil {
+				pending.reply(req, false)
+				session.Close()
+				return
+			}
+			if err := activate(); err != nil {
 				pending.reply(req, false)
 				session.Close()
 				return

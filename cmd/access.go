@@ -4,11 +4,16 @@ package cmd
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
+	"os"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/ncode/ssh-sandbox/internal/microvm"
 	"golang.org/x/crypto/ssh"
@@ -27,7 +32,15 @@ type accessConfig struct {
 			Connect map[string][]string
 		}
 	}
-	Services []struct{}
+	Services []struct {
+		ID        string
+		GuestPort uint16 `yaml:"guest_port"`
+		Address   string
+		TLS       *struct {
+			ServerName string `yaml:"server_name"`
+			CAFile     string `yaml:"ca_file"`
+		}
+	}
 }
 
 var alias = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
@@ -123,7 +136,7 @@ func parseAccess(ext string, data []byte) (*accessConfig, error) {
 				}
 			}
 		} else {
-			if strings.HasPrefix(path, ".microvm.access") && node.Kind == yaml.ScalarNode && node.Tag != "!!str" {
+			if strings.HasPrefix(path, ".microvm.access") && node.Kind == yaml.ScalarNode && node.Tag != "!!str" && !(strings.HasSuffix(path, ".guest_port") && node.Tag == "!!int") {
 				return errors.New("invalid access field type")
 			}
 			for _, child := range node.Content {
@@ -157,8 +170,8 @@ func parseAccess(ext string, data []byte) (*accessConfig, error) {
 }
 
 func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
-	if offline || !alias.MatchString(c.Sandbox) || len(c.Principals) == 0 || c.Policy.Static == nil || c.Policy.Static.Login == nil || len(c.Services) > 0 {
-		return nil, errors.New("expected online access with a sandbox, principals and static login only")
+	if offline || !alias.MatchString(c.Sandbox) || len(c.Principals) == 0 || c.Policy.Static == nil || c.Policy.Static.Login == nil {
+		return nil, errors.New("expected online access with a sandbox, principals and static login")
 	}
 	a := &microvm.Access{Sandbox: c.Sandbox, Keys: map[string]string{}, Connect: map[string]map[string]bool{}}
 	ids := map[string]bool{}
@@ -181,7 +194,27 @@ func (c *accessConfig) enroll(offline bool) (*microvm.Access, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.serviceGrants(a, ids, nil); err != nil {
+	a.Services = make(map[string]microvm.Service)
+	ports := map[uint16]bool{}
+	catalog := map[string]bool{}
+	for _, s := range c.Services {
+		target, err := netip.ParseAddrPort(s.Address)
+		ip := target.Addr()
+		if err != nil || !ip.IsGlobalUnicast() || ip.Is4In6() || ip.Zone() != "" || target.Port() == 0 || !alias.MatchString(s.ID) || catalog[s.ID] || s.GuestPort < 1024 || ports[s.GuestPort] {
+			return nil, errors.New("invalid or duplicate service binding")
+		}
+		if s.TLS == nil || s.TLS.ServerName == "" || strings.ContainsAny(s.TLS.ServerName, "*/ \t\n") {
+			return nil, errors.New("expected explicit TLS server identity")
+		}
+		roots, err := serviceRoots(s.TLS.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		a.Services[s.ID] = microvm.Service{Address: target.String(), Port: s.GuestPort, TLS: &tls.Config{ServerName: s.TLS.ServerName, RootCAs: roots, MinVersion: tls.VersionTLS12}}
+		ports[s.GuestPort] = true
+		catalog[s.ID] = true
+	}
+	if err := c.serviceGrants(a, ids, catalog); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -210,4 +243,23 @@ func grants(ids map[string]bool, list []string) (map[string]bool, error) {
 		allowed[id] = true
 	}
 	return allowed, nil
+}
+
+func serviceRoots(path string) (*x509.CertPool, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open service roots: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("expected regular service roots file")
+	}
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	roots := x509.NewCertPool()
+	if err != nil || len(data) > limit || !roots.AppendCertsFromPEM(data) {
+		return nil, errors.New("invalid service roots")
+	}
+	return roots, nil
 }

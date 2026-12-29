@@ -5,6 +5,8 @@ package cmd
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,5 +98,53 @@ func TestStaticGrants(t *testing.T) {
 	}
 	if cfg.serviceGrants(nil, ids, nil) == nil {
 		t.Fatal("dangling service")
+	}
+}
+
+func TestServiceConfiguration(t *testing.T) {
+	endpoint := httptest.NewTLSServer(nil)
+	defer endpoint.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpoint.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reader.pub")
+	if err := os.WriteFile(path, ssh.MarshalAuthorizedKey(key.PublicKey()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := "microvm:\n  access:\n    sandbox: build\n    principals: [{id: reader, public_key: " + path + "}]\n    policy: {static: {login: [reader], connect: {app: [reader]}}}\n    services: [{id: app, guest_port: 9090, address: '192.0.2.1:443', tls: {server_name: app.example.org, ca_file: " + ca + "}}]"
+	cfg, err := parseAccess("yaml", []byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.enroll(false); err != nil {
+		t.Fatal(err)
+	}
+	route := cfg.Services[0]
+	for _, bad := range []string{"localhost:443", "127.0.0.1:443", "169.254.1.1:443", "[::ffff:192.0.2.1]:443", "0.0.0.0:0", "224.0.0.1:443"} {
+		cfg.Services[0].Address = bad
+		if _, err := cfg.enroll(false); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	cfg.Services[0] = route
+	cfg.Services = append(cfg.Services, route)
+	cfg.Services[1].ID = "other"
+	if _, err := cfg.enroll(false); err == nil {
+		t.Fatal("shared port")
+	}
+	cfg.Services = cfg.Services[:1]
+	cfg.Services[0].TLS.CAFile = ca + ".missing"
+	if _, err := cfg.enroll(false); err == nil {
+		t.Fatal("missing trust")
 	}
 }

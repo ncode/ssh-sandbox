@@ -22,5 +22,5 @@ None.
 
 Extend host authorization configuration and tests. An operator manages the optional OpenFGA deployment and credentials independently of SPIRE.
 
-Prerequisites — [add-scoped-service-egress](../add-scoped-service-egress/proposal.md).
+Prerequisites — [add-scoped-service-egress](../archive/2026-12-23-add-scoped-service-egress/proposal.md).
 See the [delivery sequence](../../brokered-access.md).

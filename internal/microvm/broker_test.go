@@ -229,7 +229,11 @@ func TestBrokerBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"pty-req", "exec", "window-change"} {
-		if _, err := pipeline.SendRequest(kind, false, nil); err != nil {
+		var payload []byte
+		if kind == "exec" {
+			payload = ssh.Marshal(struct{ Command string }{"true"})
+		}
+		if _, err := pipeline.SendRequest(kind, false, payload); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -348,7 +352,7 @@ func testGuestChannel(open ssh.NewChannel, waiting, abandoned, resizing chan str
 	}
 	defer ch.Close()
 	for r := range reqs {
-		if !r.WantReply && len(r.Payload) == 0 {
+		if !r.WantReply && (len(r.Payload) == 0 || r.Type == "exec") {
 			io.WriteString(ch, r.Type+" ")
 			if r.Type == "window-change" {
 				return

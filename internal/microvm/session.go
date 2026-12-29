@@ -10,7 +10,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func bridgeSession(outer, inner ssh.Conn, ch ssh.NewChannel) {
+func (c *connection) bridgeSession(inner ssh.Conn, ch ssh.NewChannel) {
 	guest, replies, err := inner.OpenChannel("session", nil)
 	if err != nil {
 		ch.Reject(ssh.ConnectionFailed, "guest session unavailable")
@@ -25,7 +25,7 @@ func bridgeSession(outer, inner ssh.Conn, ch ssh.NewChannel) {
 	closed := make(chan struct{})
 	defer func() {
 		// An unacknowledged close retains mux state. Bound it before returning the slot.
-		timer := time.AfterFunc(5*time.Second, func() { outer.Close() })
+		timer := time.AfterFunc(5*time.Second, func() { c.ServerConn.Close() })
 		defer timer.Stop()
 		client.Close()
 		<-closed
@@ -58,10 +58,10 @@ func bridgeSession(outer, inner ssh.Conn, ch ssh.NewChannel) {
 			}
 			reply.Lock()
 			if (r.Type == "exec" || r.Type == "shell") && r.WantReply {
-				go func() { defer reply.Unlock(); forwardSessionRequest(guest, r) }()
+				go func() { defer reply.Unlock(); c.forwardSessionRequest(guest, r) }()
 				continue
 			}
-			forwardSessionRequest(guest, r)
+			c.forwardSessionRequest(guest, r)
 			reply.Unlock()
 		}
 	}()
@@ -88,10 +88,17 @@ func bridgeSession(outer, inner ssh.Conn, ch ssh.NewChannel) {
 	}
 }
 
-func forwardSessionRequest(guest ssh.Channel, r *ssh.Request) {
+func (c *connection) forwardSessionRequest(guest ssh.Channel, r *ssh.Request) {
 	ok := false
 	switch r.Type {
-	case "shell", "exec", "pty-req", "window-change":
+	case "shell", "exec":
+		var exec struct{ Command string }
+		if r.Type == "shell" && len(r.Payload) != 0 || r.Type == "exec" && ssh.Unmarshal(r.Payload, &exec) != nil {
+			break
+		}
+		c.armed.Store(true)
+		fallthrough
+	case "pty-req", "window-change":
 		ok, _ = guest.SendRequest(r.Type, r.WantReply, r.Payload)
 	}
 	r.Reply(ok, nil)
