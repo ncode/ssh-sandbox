@@ -40,6 +40,7 @@ import (
 
 func init() {
 	var access *accessConfig
+	var metrics bool
 	var listen string
 	var maxConnections int
 	var bootTimeout time.Duration
@@ -48,15 +49,16 @@ func init() {
 		Short: "Start a Linux microVM per SSH connection",
 		Args:  cobra.NoArgs,
 		PreRunE: func(_ *cobra.Command, _ []string) error {
-			return initConfig(func(ext string, data []byte) error {
-				var err error
-				access, err = parseAccess(ext, data)
-				return err
-			})
+			var err error
+			access, err = loadAccess()
+			return err
 		},
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if err := microvm.ValidateAdmission(maxConnections, bootTimeout); err != nil {
 				return err
+			}
+			if metrics && access == nil {
+				return errors.New("access metrics require brokered access")
 			}
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -106,19 +108,11 @@ func init() {
 				return fmt.Errorf("set microvm.image to a linux/%s OCI image", runtime.GOARCH)
 			}
 			var loginKey ssh.PublicKey
-			var enrolled *microvm.Access
-			if access != nil {
-				if viper.IsSet("microvm.ssh_public_key") {
-					return errors.New("access conflicts with ssh_public_key")
-				}
-				enrolled, err = access.enroll(offline)
-				if err != nil {
-					return fmt.Errorf("microvm.access: %w", err)
-				}
-			} else {
-				if viper.IsSet("microvm.access") {
-					return errors.New("access requires a YAML or JSON mapping")
-				}
+			enrolled, err := configuredAccess(access, offline)
+			if err != nil {
+				return err
+			}
+			if enrolled == nil {
 				loginKey, err = microvm.ReadLoginKey(viper.GetString("microvm.ssh_public_key"))
 				if err != nil {
 					return fmt.Errorf("microvm.ssh_public_key: %w", err)
@@ -155,6 +149,7 @@ func init() {
 				return err
 			}
 			if enrolled != nil {
+				enrolled.Metrics = metrics
 				if err := server.EnableAccess(ctx, enrolled, account, payload.Data); err != nil {
 					return err
 				}
@@ -163,6 +158,7 @@ func init() {
 		},
 	}
 	serve.Flags().StringVar(&listen, "listen", "127.0.0.1:2222", "TCP address to listen on")
+	serve.Flags().BoolVar(&metrics, "access-metrics", false, "write aggregate broker metrics to standard error every 30 seconds")
 	serve.Flags().IntVar(&maxConnections, "max-connections", 2, "maximum number of concurrent microVMs")
 	serve.Flags().DurationVar(&bootTimeout, "boot-timeout", 30*time.Second, "time to wait for guest SSH")
 	rootCmd.AddCommand(serve)

@@ -124,15 +124,33 @@ func (w *Workload) replace(ctx context.Context, next *credential) {
 }
 
 func (w *Workload) start(parent context.Context) error {
+	if _, err := w.watch(parent); err != nil {
+		return errIdentity
+	}
+	return nil
+}
+
+func (w *Workload) usable(now time.Time) *credential {
+	c := w.current.Load()
+	if c == nil || c.trust.Err() != nil || !now.Before(c.expires) {
+		return nil
+	}
+	return c
+}
+
+// watch returns a completion signal for callers that must join the watch.
+func (w *Workload) watch(parent context.Context) (<-chan struct{}, error) {
 	ctx, cancel := context.WithCancel(parent)
 	ready := make(chan struct{}, 1)
+	done := make(chan struct{})
 	addr := url.URL{Scheme: "unix", Path: w.Socket}
 	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithNoProxy(), grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 30 * time.Second, Timeout: 5 * time.Second}))
 	if err != nil {
 		cancel()
-		return errIdentity
+		return nil, errIdentity
 	}
 	go func() {
+		defer close(done)
 		defer conn.Close()
 		defer cancel()
 		client := workload.NewSpiffeWorkloadAPIClient(conn)
@@ -160,16 +178,20 @@ func (w *Workload) start(parent context.Context) error {
 			}
 		}
 	}()
+	err = errIdentity
 	select {
 	case <-ready:
-		if current := w.current.Load(); current != nil && time.Now().Before(current.expires) && ctx.Err() == nil {
-			return nil
+		if w.usable(time.Now()) != nil && ctx.Err() == nil {
+			return done, nil
 		}
 	case <-ctx.Done():
+		err = ctx.Err()
 	case <-time.After(10 * time.Second):
+		err = context.DeadlineExceeded
 	}
 	cancel()
-	return errIdentity
+	<-done
+	return nil, err
 }
 
 type binding struct {

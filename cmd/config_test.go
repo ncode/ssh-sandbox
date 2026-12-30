@@ -97,6 +97,7 @@ func TestServeAdmissionFlags(t *testing.T) {
 		{"--boot-timeout=-1s", "boot-timeout must be positive"},
 		{"--max-connections=1", "microvm.kernel.path"},
 		{"--boot-timeout=1s", "microvm.kernel.path"},
+		{"--access-metrics", "access metrics require brokered access"},
 	} {
 		t.Run(tc.flag, func(t *testing.T) {
 			command := exec.Command(os.Args[0], "-test.run=^TestServeCLIHelper$", "--", "--config", config, "serve", tc.flag)

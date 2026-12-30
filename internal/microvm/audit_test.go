@@ -70,7 +70,7 @@ func TestAuditRemotePolicy(t *testing.T) {
 		})
 		b := newBroker(&Access{Sandbox: "demo", Remote: f}, guestconfig.Account{}, []byte(payload), guestTestSigner(t))
 		var buf bytes.Buffer
-		b.audit = newAudit(&buf)
+		b.audit = newAudit(&buf, nil)
 		t.Cleanup(b.audit.shutdown)
 		d := decision{Sandbox: "demo", Principal: "reader", Connection: "owner", Service: "app", checks: newChecks()}
 		var l lease
@@ -102,7 +102,7 @@ func TestAuditRemotePolicy(t *testing.T) {
 func TestAuditAdmission(t *testing.T) {
 	b, cfg := testBroker(t)
 	var buf bytes.Buffer
-	b.audit = newAudit(&buf)
+	b.audit = newAudit(&buf, nil)
 	t.Cleanup(b.audit.shutdown)
 	var checks atomic.Int32
 	b.check = func(ctx context.Context, d decision) (bool, error) {
@@ -161,7 +161,7 @@ func (s *intermittentSink) Write(p []byte) (int, error) {
 func TestAuditRecovery(t *testing.T) {
 	b, _ := testBroker(t)
 	sink := &intermittentSink{failures: 2}
-	b.audit = newAudit(sink)
+	b.audit = newAudit(sink, nil)
 	for range 4 {
 		b.record(decision{}, "login", "deny", "authentication_failed")
 	}
