@@ -86,7 +86,12 @@ func newBroker(a *Access, account guestconfig.Account, payload []byte, signer ss
 			account.Services[name] = s.Port
 		}
 	}
-	b := &broker{access: a, check: a.check, revision: rand.Text(), account: account, payload: payload}
+	b := &broker{access: a, check: a.check, account: account, payload: payload}
+	if a.Remote != nil {
+		b.revision = a.Remote.model
+	} else {
+		b.revision = rand.Text()
+	}
 	b.server.AddHostKey(signer)
 	b.server.PublicKeyCallback = func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		principal := a.Keys[string(key.Marshal())]
