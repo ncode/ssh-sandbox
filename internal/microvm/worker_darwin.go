@@ -85,7 +85,7 @@ func runWorkerVM(ctx context.Context, dir string, kernel, initrd, rootfs *os.Fil
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	cfg, err := workerConfiguration(ctx, dir, fmt.Sprintf("/dev/fd/%d", kernel.Fd()), fmt.Sprintf("/dev/fd/%d", initrd.Fd()), rootfs, resources, hostname)
+	cfg, err := workerConfiguration(ctx, dir, kernel, initrd, rootfs, resources, hostname)
 	if err != nil {
 		return fmt.Errorf("configure Apple Virtualization VM: %w", err)
 	}
@@ -128,7 +128,33 @@ func runWorkerVM(ctx context.Context, dir string, kernel, initrd, rootfs *os.Fil
 	}
 }
 
-func workerConfiguration(ctx context.Context, dir, kernel, initrd string, rootfs *os.File, resources Resources, hostname string) (*vz.VirtualMachineConfiguration, error) {
+func bootFilePath(file *os.File) string {
+	return fmt.Sprintf("/dev/fd/%d", file.Fd())
+}
+
+func retryBootLookup[T any](ctx context.Context, configure func() (T, error), files ...*os.File) (T, error) {
+	result, err := configure()
+	var lookup *os.PathError
+	if !errors.As(err, &lookup) || lookup.Op != "stat" || !errors.Is(lookup.Err, unix.EBADF) {
+		return result, err
+	}
+	// Concurrent macOS starts can fail a /dev/fd lookup while the file is still open.
+	for _, file := range files {
+		if lookup.Path != bootFilePath(file) {
+			continue
+		}
+		if _, statErr := file.Stat(); statErr != nil {
+			break
+		}
+		if cancelled := ctx.Err(); cancelled != nil {
+			return result, cancelled
+		}
+		return configure()
+	}
+	return result, err
+}
+
+func workerConfiguration(ctx context.Context, dir string, kernel, initrd, rootfs *os.File, resources Resources, hostname string) (*vz.VirtualMachineConfiguration, error) {
 	size, err := rootFSSize(rootfs)
 	if err != nil {
 		return nil, err
@@ -149,7 +175,9 @@ func workerConfiguration(ctx context.Context, dir, kernel, initrd string, rootfs
 	if resources.DiskSizeMiB != 0 {
 		cmdline += " sshvm.disk=ext4"
 	}
-	boot, err := vz.NewLinuxBootLoader(kernel, vz.WithInitrd(initrd), vz.WithCommandLine(cmdline))
+	boot, err := retryBootLookup(ctx, func() (*vz.LinuxBootLoader, error) {
+		return vz.NewLinuxBootLoader(bootFilePath(kernel), vz.WithInitrd(bootFilePath(initrd)), vz.WithCommandLine(cmdline))
+	}, kernel, initrd)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +195,9 @@ func workerConfiguration(ctx context.Context, dir, kernel, initrd string, rootfs
 	}
 	cfg.SetPlatformVirtualMachineConfiguration(platform)
 
-	disk, err := diskDevice(fmt.Sprintf("/dev/fd/%d", rootfs.Fd()), true)
+	disk, err := retryBootLookup(ctx, func() (*vz.VirtioBlockDeviceConfiguration, error) {
+		return diskDevice(bootFilePath(rootfs), true)
+	}, rootfs)
 	if err != nil {
 		return nil, err
 	}

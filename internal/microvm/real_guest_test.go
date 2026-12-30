@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -40,6 +42,28 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"golang.org/x/crypto/ssh"
 )
+
+func serviceTestIP(t *testing.T) net.IP {
+	var ip net.IP
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+			ip = n.IP
+			break
+		}
+	}
+	if ip == nil {
+		if os.Getenv("SSHVM_ACCESS_TEST") != "1" {
+			t.Attr("fixture", "no-private-ipv4")
+			t.Skip("no private IPv4 service fixture")
+		}
+		t.Fatal("service test requires a private IPv4 interface")
+	}
+	return ip
+}
 
 func TestRealGuestSessions(t *testing.T) {
 	binary, kernel, image := os.Getenv("SSHVM_TEST_BINARY"), os.Getenv("SSHVM_TEST_KERNEL"), os.Getenv("SSHVM_TEST_IMAGE")
@@ -67,6 +91,164 @@ func TestRealGuestSessions(t *testing.T) {
 	defer cancel()
 	scratch := t.TempDir()
 	fixture := realGuestImage(t, ctx, image, scratch)
+	t.Run("broker-egress", func(t *testing.T) {
+		ip := serviceTestIP(t)
+		var hits atomic.Int32
+		path := "/" + rand.Text()
+		endpoint := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if host != ip.String() || r.URL.Path != path {
+				http.NotFound(w, r)
+				return
+			}
+			hits.Add(1)
+			io.WriteString(w, "ready")
+		}))
+		endpoint.Listener.Close()
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip})
+		if err != nil {
+			t.Fatal("test service bind failed")
+		}
+		endpoint.Listener = localFixtureListener{listener, ip}
+		endpoint.StartTLS()
+		defer endpoint.Close()
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpoint.Certificate().Raw}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		service := map[string]any{"id": "app", "guest_port": 9090, "address": endpoint.Listener.Addr().String(), "tls": map[string]string{"server_name": "example.com", "ca_file": ca}}
+		policy := map[string]any{"login": []string{"reader"}, "connect": map[string][]string{"app": {"reader"}}}
+		access := map[string]any{"sandbox": "build", "policy": map[string]any{"static": policy}, "services": []any{service}}
+		command := "wget -q -T 5 -O - http://127.0.0.1:9090" + path
+		for _, fail := range []bool{true, false} {
+			dir := t.TempDir()
+			script := command + " && exit 1\nexit 0"
+			if fail {
+				script = command + "; exit 1"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "setup.sh"), []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			svc, err := launchService(t, ctx, binary, kernel, fixture, t.TempDir(), 512, 768, 1, map[string]any{"access": access, "dotfiles": map[string]string{"directory": dir, "install": "setup.sh"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.DialTimeout("tcp", svc.address, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := svc.login(t, conn)
+			if _, _, err := client.OpenChannel("sandbox-service-v1", ssh.Marshal(struct{ ID string }{"app"})); err == nil {
+				t.Fatal("outer open accepted")
+			}
+			if fail {
+				if _, err := realGuestCommand(client, command); err == nil || hits.Load() != 0 {
+					t.Fatal("failed setup exposed service")
+				}
+				client.Close()
+				continue
+			}
+			results := make(chan bool, 2)
+			for range 2 {
+				go func() { out, err := realGuestCommand(client, command); results <- err == nil && out == "ready" }()
+			}
+			if !<-results || !<-results || hits.Load() != 2 {
+				t.Fatalf("first commands failed, hits %d", hits.Load())
+			}
+			client.Close()
+		}
+	})
+	for _, disk := range []uint64{0, 512} {
+		t.Run(fmt.Sprintf("broker-%d", disk), func(t *testing.T) {
+			access := map[string]any{"sandbox": "build", "policy": map[string]any{"static": map[string]any{"login": []string{"reader"}}}}
+			svc, err := launchService(t, ctx, binary, kernel, fixture, t.TempDir(), disk, 768, 1, map[string]any{"access": access})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := svc.connect(t)
+			checkRealGuest(t, client)
+		})
+	}
+	for _, phase := range []string{"boot", "output"} {
+		t.Run("broker-interrupt-"+phase, func(t *testing.T) {
+			selected := fixture
+			if phase == "boot" {
+				ref, err := name.ParseReference(fixture)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base, err := remote.Image(ref, remote.WithContext(ctx))
+				if err != nil {
+					t.Fatal(err)
+				}
+				selected = shellFixture(t, ctx, base, "", "#!/bin/busybox sh\nexec /bin/busybox sleep 15\n", 0755)
+			}
+			access := map[string]any{"sandbox": "build", "policy": map[string]any{"static": map[string]any{"login": []string{"reader"}}}}
+			svc, err := launchService(t, ctx, binary, kernel, selected, t.TempDir(), 512, 768, 1, map[string]any{"access": access})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.DialTimeout("tcp", svc.address, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := svc.login(t, conn)
+			g := observeWorker(t, svc, conn)
+			deadline := time.Now().Add(5 * time.Second)
+			if phase == "boot" {
+				opened := make(chan error, 1)
+				go func() { _, err := client.NewSession(); opened <- err }()
+				select {
+				case <-opened:
+					t.Fatal("session finished before readiness")
+				case <-time.After(100 * time.Millisecond):
+				}
+				client.Close()
+				select {
+				case err := <-opened:
+					if err == nil {
+						t.Fatal("opened before readiness")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("open survived disconnect")
+				}
+			} else {
+				session, err := client.NewSession()
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := session.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := session.Start("yes"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.CopyN(io.Discard, out, 1<<20); err != nil {
+					t.Fatal(err)
+				}
+				deadline = time.Now().Add(5 * time.Second)
+				if err := terminateOwner(g.worker); err != nil {
+					t.Fatal(err)
+				}
+				stopped := make(chan struct{})
+				go func() { client.Wait(); close(stopped) }()
+				select {
+				case <-stopped:
+				case <-time.After(time.Until(deadline)):
+					t.Fatal("client survived worker loss")
+				}
+			}
+			if err := g.assertTeardown(deadline, svc.stopObservedService); err != nil {
+				t.Fatal(err)
+			}
+			next, err := dialReplacement(svc.address, deadline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.login(t, next).Close()
+		})
+	}
 	for _, mode := range []string{"copy", "install", "timeout", "failure"} {
 		t.Run("dotfiles-"+mode, func(t *testing.T) {
 			dir := t.TempDir()
@@ -673,13 +855,13 @@ func testRAMCapacity(t *testing.T, ctx context.Context, binary, kernel, fixture 
 func buildIncompletePackage(t *testing.T, ctx context.Context, dir string) string {
 	t.Helper()
 	binary := filepath.Join(dir, "missing-bootstrap")
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, ".")
+	cmd := fixtureCommand(ctx, "go", "build", "-o", binary, ".")
 	cmd.Dir = "../.."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build negative control: %s: %v", out, err)
 	}
 	if runtime.GOOS == "darwin" {
-		cmd = exec.CommandContext(ctx, "codesign", "--force", "--sign", "-", "--entitlements", "../../virtualization.entitlements", binary)
+		cmd = fixtureCommand(ctx, "codesign", "--force", "--sign", "-", "--entitlements", "../../virtualization.entitlements", binary)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("sign negative control: %s: %v", out, err)
 		}
@@ -794,6 +976,28 @@ func startPackagedService(t *testing.T, ctx context.Context, binary, kernel, ima
 
 func launchService(t *testing.T, ctx context.Context, binary, kernel, image, home string, disk, memory uint64, slots int, settings ...map[string]any) (*packagedService, error) {
 	t.Helper()
+	return launchPrepared(t, ctx, binary, kernel, image, home, disk, memory, slots, nil, settings...)
+}
+
+func fixtureCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	// Ordinary VM tests supply their own login key and cgroup launcher settings.
+	if os.Getenv("SSHVM_ACCESS_TEST") != "1" {
+		return cmd
+	}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if name == "go" || name == "codesign" {
+		for _, k := range []string{"HOME", "TMPDIR", "GOPATH", "GOROOT", "GOCACHE", "GOMODCACHE", "GOENV", "GOWORK", "CGO_ENABLED", "SDKROOT", "GOARCH", "GOOS"} {
+			if v, ok := os.LookupEnv(k); ok {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+		}
+	}
+	return cmd
+}
+
+func launchPrepared(t *testing.T, ctx context.Context, binary, kernel, image, home string, disk, memory uint64, slots int, prepare func(*exec.Cmd, string, string), settings ...map[string]any) (*packagedService, error) {
+	t.Helper()
 	scratch := t.TempDir()
 	configDir := t.TempDir()
 	hostDir := fixtureHostCache(home)
@@ -811,14 +1015,26 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 	for _, opts := range settings {
 		maps.Copy(vm, opts)
 	}
+	identityDir := fixtureIdentityDir(home)
+	if access, ok := vm["access"].(map[string]any); ok {
+		delete(vm, "ssh_public_key")
+		access = maps.Clone(access)
+		vm["access"] = access
+		extra, _ := access["principals"].([]map[string]string)
+		access["principals"] = append([]map[string]string{{"id": "reader", "public_key": keyPath}}, extra...)
+		identityDir += "-access"
+	}
 	writeFixtureJSON(t, config, map[string]any{"microvm": vm})
+	cmd := fixtureCommand(ctx, binary, "--config", config, "serve", "--listen", "127.0.0.1:0", "--boot-timeout", "90s", "--max-connections", strconv.Itoa(slots))
+	cmd.Env = append(cmd.Environ(), "HOME="+home, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "TMPDIR="+scratch, "DOCKER_CONFIG="+home)
+	if prepare != nil {
+		prepare(cmd, config, identityDir)
+	}
 	logPath := filepath.Join(configDir, "service.log")
 	logs, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, binary, "--config", config, "serve", "--listen", "127.0.0.1:0", "--boot-timeout", "90s", "--max-connections", strconv.Itoa(slots))
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "TMPDIR="+scratch, "DOCKER_CONFIG="+home)
 	cmd.Stdout, cmd.Stderr = logs, logs
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
@@ -860,7 +1076,7 @@ func launchService(t *testing.T, ctx context.Context, binary, kernel, image, hom
 		}
 		for _, line := range strings.Split(string(logs), "\n") {
 			if _, addr, ok := strings.Cut(line, "listening for SSH connections on "); ok {
-				host, err := os.ReadFile(filepath.Join(fixtureIdentityDir(home), canonicalKey))
+				host, err := os.ReadFile(filepath.Join(identityDir, canonicalKey))
 				if err != nil {
 					return nil, err
 				}
@@ -969,7 +1185,11 @@ func (s *packagedService) connect(t *testing.T) *ssh.Client {
 func (s *packagedService) login(t *testing.T, conn net.Conn) *ssh.Client {
 	t.Helper()
 	t.Cleanup(func() { conn.Close() })
-	if err := conn.SetDeadline(time.Now().Add(100 * time.Second)); err != nil {
+	limit := 100 * time.Second
+	if os.Getenv("SSHVM_ACCESS_TEST") == "1" {
+		limit = 3 * time.Minute
+	}
+	if err := conn.SetDeadline(time.Now().Add(limit)); err != nil {
 		t.Fatal(err)
 	}
 	transport, ch, reqs, err := ssh.NewClientConn(conn, s.address, s.sshConfig)
@@ -1066,8 +1286,8 @@ func realGuestImage(t *testing.T, ctx context.Context, reference, scratch string
 		t.Fatalf("load VM_IMAGE: %v", err)
 	}
 	probe := filepath.Join(scratch, "pty-probe")
-	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags=-s -w", "-o", probe, "./testdata/ptyprobe")
-	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	build := fixtureCommand(ctx, "go", "build", "-trimpath", "-ldflags=-s -w", "-o", probe, "./testdata/ptyprobe")
+	build.Env = append(build.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build nested PTY probe: %v\n%s", err, output)
 	}
@@ -1135,13 +1355,17 @@ func publishGuestImage(t *testing.T, ctx context.Context, image v1.Image) string
 }
 
 func realGuestCommand(client *ssh.Client, command string) (string, error) {
+	output, err := realGuestOutput(client, command)
+	return strings.TrimSpace(string(output)), err
+}
+
+func realGuestOutput(client *ssh.Client, command string) ([]byte, error) {
 	session, err := client.NewSession()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer session.Close()
-	output, err := session.CombinedOutput(command)
-	return strings.TrimSpace(string(output)), err
+	return session.CombinedOutput(command)
 }
 
 func checkWritableRootIsolation(t *testing.T, a, b *ssh.Client) {

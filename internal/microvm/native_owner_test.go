@@ -204,7 +204,7 @@ func (s *packagedService) stopObservedService() error {
 }
 
 func findChild(ctx context.Context, parent int, match func([]string) string) (int, string, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-axww", "-o", "pid=,ppid=,command=").Output()
+	out, err := fixtureCommand(ctx, "ps", "-axww", "-o", "pid=,ppid=,command=").Output()
 	if err != nil {
 		return 0, "", err
 	}
@@ -228,6 +228,12 @@ func observeGuest(t *testing.T, s *packagedService) (net.Conn, *observedGuest) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return conn, observeWorker(t, s, conn)
+}
+
+func observeWorker(t *testing.T, s *packagedService, conn net.Conn) *observedGuest {
+	t.Helper()
+	var err error
 	g := new(observedGuest)
 	t.Cleanup(func() {
 		conn.Close()
@@ -299,7 +305,7 @@ func observeGuest(t *testing.T, s *packagedService) (net.Conn, *observedGuest) {
 		}
 	}
 	t.Logf("observed %s", allocationEvidence)
-	return conn, g
+	return g
 }
 
 func observedStatePath(name string) string {

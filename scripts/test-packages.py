@@ -5,10 +5,14 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
+
+from test_access import sample_row
+from access_report import ROWS, check_observations
 
 
 def verify(package, guest, machine):
@@ -37,6 +41,8 @@ test-vm:
 	@test "$$FAIL_SUITE" != yes
 """
     (src / "Makefile").write_text(Path("Makefile").read_text() + recipe)
+    (src / "scripts").mkdir()
+    shutil.copyfile("scripts/vm_inputs.py", src / "scripts/vm_inputs.py")
     digest = hashlib.sha256(b"approved").hexdigest()
     for checksum, fail_suite in [(digest, False), (digest, True), ("0" * 64, False)]:
         kernel.write_bytes(b"approved")
@@ -83,6 +89,7 @@ if [ "$1" = test ] && [ -n "$EXPECTED_KERNEL" ]; then
     cd / || exit 1
     test "$SSHVM_TEST_KERNEL" -ef "$EXPECTED_KERNEL" || exit 1
     test "$SSHVM_TEST_BINARY" -ef "$EXPECTED_BINARY" || exit 1
+    test "$SSHVM_ACCESS_TEST" = "$EXPECTED_ACCESS" || exit 1
     cat "$EXPECTED_RESULTS"
     exit "${EXPECTED_EXIT:-0}"
 fi
@@ -95,6 +102,8 @@ exec "$REAL_GO" "$@"
 """)
     wrapper.chmod(0o755)
     env = dict(os.environ, REAL_GO=real_go, PATH=str(work) + os.pathsep + os.environ["PATH"])
+    env.pop("SSHVM_ACCESS_TEST", None)
+    env.pop("EXPECTED_ACCESS", None)
 
     def overlap(gate, fail):
         gate.mkdir()
@@ -135,41 +144,86 @@ exec "$REAL_GO" "$@"
     kernel.touch()
     package = subprocess.check_output([real_go, "list", "-f", "{{.ImportPath}}", "./internal/microvm"],
                                       cwd=src, env=dict(env, GOOS="linux", GOARCH="amd64"), text=True).strip()
-    required = ["TestPackagedKernelPreflight", "TestRealGuestSessions",
-                "TestRealGuestSessions/ext4", "TestRealGuestSessions/ram",
-                "TestRealGuestSessions/ext4/writable-root-isolation",
-                "TestRealGuestSessions/ram/writable-root-isolation"]
-    passes = [dict(Action="pass", Package=package, Test=name) for name in required]
+    common = ["TestRealGuestSessions"]
+    common.extend("TestRealGuestSessions/broker-" + suffix
+                  for suffix in ("0", "512", "egress", "interrupt-boot", "interrupt-output"))
+    ordinary = common + ["TestPackagedKernelPreflight", "TestRealGuestSessions/ext4",
+                         "TestRealGuestSessions/ram", "TestRealGuestSessions/ext4/writable-root-isolation",
+                         "TestRealGuestSessions/ram/writable-root-isolation"]
+    access = common + ["TestAccessMatrix", "TestRealGuestSessions/worker-loss"]
+    access.extend("TestAccessMatrix/" + name for name in (
+        "providers", "relay", "parent-loss", "watch-faults", "early-activation", "offline-rollback",
+        "static-0", "static-512", "remote-0", "remote-512"))
+    # Exercise Go's actual -run matching before substituting event streams.
+    selector = src / "selection"
+    target = selector / "internal/microvm"
+    target.mkdir(parents=True)
+    sample = ['package microvm', 'import "testing"']
+    for parent in ("TestAccessMatrix", "TestRealGuestSessions"):
+        sample.append("func " + parent + "(t *testing.T) {")
+        for name in access:
+            if name.startswith(parent + "/"):
+                body = 't.Attr("access_row", `' + json.dumps(sample_row(name)) + '`)' if name in ROWS else ''
+                sample.append('t.Run("' + name.split("/")[1] + '", func(t *testing.T) {' + body + '})')
+        if parent == "TestRealGuestSessions":
+            sample.append('t.Run("unrelated", func(t *testing.T) { t.Fatal("wrong selection") })')
+        sample.append("}")
+    (target / "selection_test.go").write_text("\n".join(sample))
+    selected = subprocess.check_output([sys.executable, src / "scripts/test-vm.py", "--access"],
+                                       cwd=selector, text=True)
+    check_observations(json.loads(selected))
+    if set(json.loads(selected)["cases"]) != set(access):
+        raise AssertionError("incorrect access test selection")
     results = work / "events.jsonl"
 
     def events(records):
         results.write_text("".join(json.dumps(record) + "\n" for record in records))
 
-    events(passes)
+    events([dict(Action="pass", Package=package, Test=name) for name in ordinary])
     for relative in (True, False):
         inputs = [p.relative_to(src) if relative else p for p in (kernel, binary)]
         subprocess.run(["make", "test-vm", "GOOS=linux", "GOARCH=amd64", "VM_IMAGE=fixture",
                         "VM_KERNEL=" + str(inputs[0]), "BINARY=" + str(inputs[1])], cwd=src,
                        env=dict(env, GATE="", EXPECTED_KERNEL=str(kernel), EXPECTED_BINARY=str(binary),
                                 EXPECTED_RESULTS=str(results)), check=True)
-    for description, records, status in [
-        ("no tests", [], 0),
-        *[(name, [r for r in passes if r["Test"] != name], 0) for name in required],
-        *[("skipped " + name, [dict(r, Action="skip") if r["Test"] == name else r
-                              for r in passes], 0) for name in required],
-        ("wrong package", [dict(r, Package="unrelated") for r in passes], 0),
-        ("test process failed", passes, 1),
-    ]:
-        events(records)
-        result = subprocess.run(["make", "test-vm", "GOOS=linux", "GOARCH=amd64",
-                                 "BINARY=" + str(binary), "VM_KERNEL=" + str(kernel), "VM_IMAGE=fixture"],
-                                cwd=src, env=dict(env, EXPECTED_KERNEL=str(kernel), EXPECTED_BINARY=str(binary),
-                                                  EXPECTED_RESULTS=str(results), EXPECTED_EXIT=str(status)),
-                                capture_output=True, text=True)
-        if result.returncode == 0:
-            raise AssertionError("accepted incomplete VM test run: " + description)
-        if description in required and description not in result.stderr:
-            raise AssertionError("missing test name in release diagnostic: " + description)
+    for flags, required in [([], ordinary), (["--access"], access)]:
+        passes = [dict(Action="pass", Package=package, Test=name) for name in required]
+        egress = "TestRealGuestSessions/broker-egress"
+        unavailable = [dict(Action="attr", Package=package, Test=egress, Key="fixture", Value="no-private-ipv4")]
+        unavailable.extend(dict(r, Action="skip") if r["Test"] == egress else r for r in passes)
+        for description, records, status, success in [
+            ("complete", passes, 0, True),
+            ("no private IP", unavailable, 0, not flags),
+            ("no tests", [], 0, False),
+            *[(name, [r for r in passes if r["Test"] != name], 0, False) for name in required],
+            *[(name, [dict(r, Action="skip") if r["Test"] == name else r
+                      for r in passes], 0, False) for name in required],
+            ("wrong package", [dict(r, Package="unrelated") for r in passes], 0, False),
+            ("test process failed", passes, 1, False),
+        ]:
+            if flags:
+                attrs = [dict(Action="attr", Package=package, Test=name, Key="access_row",
+                              Value=json.dumps(sample_row(name))) for name in ROWS]
+                records = attrs + records + [dict(Action="pass", Package=package)]
+            events([dict(Action="output", Package=package, Test=egress, Output="raw diagnostic"),
+                    dict(Action="attr", Package=package, Test=egress, Key="access", Value="fixture outcome"),
+                    *records])
+            command = [sys.executable, "scripts/test-vm.py", *flags] if flags else [
+                "make", "test-vm", "BINARY=" + str(binary), "VM_KERNEL=" + str(kernel), "VM_IMAGE=fixture"]
+            result = subprocess.run(command, cwd=src,
+                                    env=dict(env, GOOS="linux", GOARCH="amd64", SSHVM_TEST_KERNEL=str(kernel),
+                                             SSHVM_TEST_BINARY=str(binary), EXPECTED_KERNEL=str(kernel),
+                                             EXPECTED_BINARY=str(binary), EXPECTED_RESULTS=str(results),
+                                             EXPECTED_ACCESS="1" if flags else "", EXPECTED_EXIT=str(status)),
+                                    capture_output=True, text=True)
+            if (result.returncode == 0) != success:
+                raise AssertionError("incorrect VM test result: " + description + result.stderr)
+            if description in required and description not in result.stderr:
+                raise AssertionError("missing test name in release diagnostic: " + description)
+            if flags and any(text in result.stdout + result.stderr for text in ("raw diagnostic", "fixture outcome")):
+                raise AssertionError("access report included raw output")
+            if flags and success:
+                check_observations(json.loads(result.stdout))
     # Use actual amd64 hosts with a missing guest and a substituted arm64 guest.
     env = dict(os.environ, GOOS="linux", GOARCH="amd64", CGO_ENABLED="0")
     overlay = work / "wrong.json"

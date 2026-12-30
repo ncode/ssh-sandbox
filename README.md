@@ -201,3 +201,141 @@ Pull requests and pushes to `master` run on standard GitHub-hosted runners. CI r
 ### Release verification
 
 Before publishing a release, run `make release-check` for the candidate revision on both an Apple silicon Mac and a Linux KVM host. Set `VM_KERNEL` to a compatible local kernel, `VM_KERNEL_SHA256` to its expected checksum recorded with the fixture, and `VM_IMAGE` to a matching Alpine image reference pinned by digest. The target copies the kernel into a private temporary directory, verifies that copy against the supplied digest, builds the release executable for the native host, and boots the verified copy in both storage modes. The target requires explicit passes for kernel preflight, both storage modes, and writable-root isolation on two independent SSH connections in each mode. A test filter that omits a required case fails verification. Require both native runs to pass before publishing.
+
+## Experimental host-authenticated SSH
+
+For a login-only broker, remove `microvm.ssh_public_key` and add this mapping under `microvm`. Use a YAML or JSON file with unique fields, no aliases and offline mode disabled.
+
+```yaml
+access:
+  sandbox: build
+  principals:
+    - id: reader
+      public_key: /example/reader.pub
+  policy:
+    static:
+      login: [reader]
+```
+
+Each principal needs a distinct raw public key. The login list grants access to the configured guest username. Restart to change enrollment. The host can inspect plaintext and verifies the client before starting a VM. Pending handshakes share the VM limit and have 30 seconds to authenticate. Up to 16 concurrent sessions share a connection and guest. Forwarding is disabled.
+
+Use a separate listener address for rollout. Independently verify the logged access fingerprint before enrolling it in known hosts. The access key lives in the sibling `ssh-sandbox-access` configuration directory and follows the same backup and rotation procedure as the relay key. Only disposable SSH credentials enter guest boot images in this mode. To roll back, drain and stop the access listener and restore the original configuration and pinned relay identity. Never disable host key verification.
+
+### Access decisions and expiration
+
+The host checks each verified login before boot and renews it after 20 seconds, including while idle. Checks have a two-second budget. A denial, timeout or expired lease ends the affected access. Each allow lasts at most 30 seconds from check dispatch. Data already sent and completed operations cannot be recalled. Static policy is fixed at startup. Stop the serving process to revoke access immediately, verify guest teardown, and restart with the updated policy.
+
+The broker emits best-effort JSON audit records on standard error. Keep these records private. Once SSH authentication succeeds, a random connection ID links a principal alias to decisions and teardown. Failed handshakes leave both fields empty. A full 256-record queue drops events so cleanup can proceed. The next delivered record reports accumulated losses in `Dropped`.
+
+For static policy, `Revision` is a fresh generation for each broker startup. For OpenFGA, it is the pinned authorization model ID, including on failures. A revision alone does not establish that a Check ran. Restarts and relationship edits can preserve the model ID while decisions change. Keep the provider's relationship history and deployment records separately. Earlier binaries use a startup generation for both modes, so consult the deployed version when comparing records across upgrades or rollbacks.
+
+### Fixed TLS services
+
+To grant a service, replace the policy in the access example and add a sibling services list. Use a dedicated upstream, literal unicast address and PEM trust file. The ordinary VM suite skips the temporary TLS fixture when no private IPv4 interface is available. The access suite requires it.
+
+```yaml
+policy:
+  static:
+    login: [reader]
+    connect:
+      app: [reader]
+services:
+  - id: app
+    guest_port: 9090
+    address: "192.0.2.1:443"
+    tls:
+      server_name: app.example.org
+      ca_file: /example/app-ca.pem
+```
+
+Connect to 127.0.0.1 port 9090 inside the guest using the upstream application protocol in plaintext. The host initiates TLS and checks the certificate. No guest NIC or host mount is added. Every process in the VM can exercise the entire service grant. Guest root can simulate readiness once a shell or command is requested. Keep management interfaces, general proxies, tunnels and unsafe application operations out of the grant. Enforce application permissions upstream.
+
+Each stream gets a separate renewable authorization. Each connection allows 16 pending or active streams and 32 opens per second with burst 32. Dial and TLS setup share five seconds. A blocked control channel can retire the connection. Drain connections before changing routes or trust files.
+
+### Host SPIFFE mutual TLS
+
+Under `access`, configure one local Workload API source. Protect the socket and its parent directories. Register the broker using trusted workload selectors with only the required upstream permissions. Use separate deployments for different trust scopes. The credential represents the broker. The upstream cannot infer the SSH user from it.
+
+```yaml
+spiffe:
+  socket: /example/workload.sock
+  client_id: spiffe://example.org/broker
+```
+
+Replace the service's entire `tls` mapping with the following mapping. Require TLS 1.3 and client certificate authentication on the upstream.
+
+```yaml
+spiffe:
+  peer_id: spiffe://example.org/app
+```
+
+Startup requires one matching, valid X.509 identity within ten seconds. Both IDs must belong to the same trust domain. Federation and CRL processing are unsupported. A CRL-bearing response disables these routes. Use short lifetimes. Ordinary leaf rotation with unchanged roots and no earlier expiry preserves established streams until their original deadlines. Bundle changes, identity removal, shorter lifetime or detected agent loss close affected streams. A silent partition can persist until detected or credentials expire. For incident response stop the broker, revoke registration, rotate compromised material, update upstream trust and verify fresh issuance before restarting. No plaintext fallback is available.
+
+### OpenFGA policy
+
+Install the [model](internal/microvm/testdata/openfga/model.json) in an isolated store using the authorization models API. Pin the returned model ID when writing [example tuples](internal/microvm/testdata/openfga/tuples.json). Verify that reader can log in and reach app in build, other can only log in, and neither can use app in another sandbox. The broker performs checks only. Replace the entire static policy with the following mapping using the actual store and model IDs.
+
+```yaml
+policy:
+  openfga:
+    endpoint: https://authorization.example.org
+    store_id: "<store-id>"
+    model_id: "<model-id>"
+    token_file: /example/authorization.token
+```
+
+Use a dedicated check-only bearer token in a regular file owned by the service user with mode 0600. System roots are the default. For private PKI, set `ca_file` alongside `token_file` to use only that PEM trust bundle. Protect the parent directories. Restart after replacing the token, then invalidate the old one.
+
+Every check requests higher consistency. Replication delay precedes the 30-second revocation bound. Removing membership leaves any alternate grants intact. Provider outages can close active shells. Each connection has four concurrent service checks, including one reserved for renewal. The broker permits 32 concurrent checks with four slots reserved for login and another four protected from new service opens. During rollback restore a previously verified model ID and compatible tuples, then restart. There is no automatic fallback.
+
+### Check access before serving
+
+Run `check-access` under the service account with the same configuration, filesystem permissions, workload registration and check-only policy credential as `serve`. The usual `--config` selection applies. Supply an enrolled principal and an expected login decision. To check a service, expect login to succeed and supply both service options. Use one known allow and one known denial. For example, with the example OpenFGA grants and both principals enrolled, run
+
+```sh
+ssh-sandbox check-access --principal reader --expect-login allow --service app --expect-connect allow
+ssh-sandbox check-access --principal other --expect-login allow --service app --expect-connect deny
+```
+
+The command checks local enrollment and trust files, waits up to ten seconds for configured SPIFFE material, then checks login and optionally the service. Each decision has a two-second budget within a 15-second live probe deadline. Static policy needs no OpenFGA connection. A provider failure always fails the command, even when denial was expected.
+
+Standard output contains one version 1 JSON result. An expected service denial can produce
+
+```json
+{"version":1,"config":"valid","result":"pass","workload":"skipped","login":"allow","connect":"deny"}
+```
+
+Only `pass` exits zero. Exit 1 indicates `invalid_input`, `invalid_config`, `mismatch`, `unavailable`, `timeout`, `cancelled` or an output failure. Treat missing results as failures. A step can be `skipped` when absent or unreached. Other configuration states are `valid` and `invalid`. Workload states are `ready` and `unavailable`. Login and connect report observed `allow`, `deny` or `error`.
+
+The check opens no SSH listener, starts no guest, writes no keys, dials no application service and grants no leases. Validate SSH key possession, VM startup, application connectivity and the provider role independently. A later login makes fresh checks.
+
+### Optional access metrics
+
+Use `serve --access-metrics` for a broker whose private diagnostic collector can separate JSON snapshots with `kind` equal to `access_metrics` and `version` equal to 1 from ordinary audit events and log messages. Relay mode rejects the flag. Samples carry a UTC `time` at startup and every 30 seconds. Counters start over with each broker. No aliases or provider identifiers are included.
+
+| Field | Interpretation |
+| --- | --- |
+| `decisions` | Counts by `login` or `service`, then `grant` or `renew`, then outcome. Sum `deny`, `unavailable`, `timeout` and `expired` under `renew` for failed renewals. Track `allow` and owner `cancelled` separately. |
+| `latency_ms` | Same scope and phase. Each array gives cumulative counts at or below 50, 250, 1000 and 2000 milliseconds, then the total. Includes queueing. Expiry before dispatch adds no sample. |
+| `active_leases` | Current login and service grants, including setup. Renewals keep the same lease. |
+| `workload`, `expires_in_seconds` | `disabled`, `unavailable` or `ready`. Only a ready source reports whole seconds left on the current verified client chain. Existing streams keep their original deadlines. |
+| `audit_dropped_total` | Cumulative audit events lost to queue pressure or failed writes. Each event's `Dropped` field still reports pending losses. |
+
+Monitor sample freshness. The shared writer skips missed intervals if standard error stalls. A failed metrics write leaves audit loss counts unchanged. Remove the flag to disable metrics and remove the preflight invocation before rolling back to a binary without these options.
+
+### Broker acceptance and rollback
+
+Before enabling access, follow the [paired acceptance procedure](docs/access-acceptance.md). Run `make verify-access` on Linux KVM and Apple silicon with the same clean candidate and fresh attempt, then run `make check-access-reports` offline. Keep the existing `test-vm` and release checks. Missing fixtures, failed controls, incomplete runs and failed teardown block acceptance. Keep reports and diagnostics private.
+
+For a manual diagnostic run, use `make test-access` on an isolated test machine with a private IPv4 interface. Supply `VM_KERNEL` and `VM_IMAGE` as for the VM suite. The following variables select disposable fixtures only. Never point them at production credentials or a shared store.
+
+| Variable | Fixture |
+| --- | --- |
+| ACCESS_SOCKET | Absolute local Unix socket for a throwaway SPIRE 1.17.0 agent. Register the test process and broker for both `spiffe://example.org/client` and `spiffe://example.org/app` with two-minute X.509 lifetimes. The test expects a new leaf within 80 seconds. |
+| ACCESS_FGA | Loopback HTTPS origin using 127.0.0.1 and a dedicated in-memory OpenFGA 1.23.1 process with bearer authentication. Disable the playground and bind all provider listeners locally. |
+| ACCESS_CA | Absolute PEM file for the fixture HTTPS issuer. The certificate must cover the loopback IP. |
+| ACCESS_TOKEN | Absolute private file with a disposable token authorized to create and delete test stores, install models, write tuples and check decisions. Keep administrative credentials out of real broker deployments. |
+
+Only the fixture controller receives the administrative token. Both `check-access` and `serve` use a separate credential restricted to Checks on the current store and model. The suite deletes its own stores and leaves manual providers running. After a hard interruption destroy the isolated providers and their temporary state. Discard throwaway keys. Check that the listener, upstream connections, workers and private disk state are gone. Use the [acceptance record](openspec/access-acceptance.md) to compare sanitized results.
+
+For rollout, pin both listener fingerprints independently and prewarm the relay image. Canary one principal and one dedicated upstream. Verify a positive request and an independent denied principal before adding grants. During an incident stop the broker, restrict upstream ingress, invalidate policy credentials and remove compromised registrations. Verify termination before reopening the original relay with its cached image, offline mode, original public key configuration and pinned relay host key. Keep the broker disabled until fresh provider checks and the matrix pass.

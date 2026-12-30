@@ -12,12 +12,19 @@ import (
 
 var usernamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
+const (
+	ReadyRequest   = "sandbox-ready-v1"
+	ServiceChannel = "sandbox-service-v1"
+	MaxStreams     = 16
+)
+
 type Account struct {
-	Install      string        `json:"install,omitempty"`
-	SetupTimeout time.Duration `json:"setup_timeout,omitempty"`
-	Shell        string        `json:"shell,omitempty"`
-	Username     string        `json:"username"`
-	UID          uint64        `json:"uid"`
+	Services     map[string]uint16 `json:"services,omitempty"`
+	Install      string            `json:"install,omitempty"`
+	SetupTimeout time.Duration     `json:"setup_timeout,omitempty"`
+	Shell        string            `json:"shell,omitempty"`
+	Username     string            `json:"username"`
+	UID          uint64            `json:"uid"`
 }
 
 func (a Account) LoginShell() string {

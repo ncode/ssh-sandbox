@@ -54,7 +54,7 @@ func init() {
 }
 
 // initConfig reads in config file and ENV variables if set.
-func initConfig() error {
+func initConfig(validate func(string, []byte) error) error {
 	selection := cfgFile
 	if selection == "" {
 		home, err := homedir.Dir()
@@ -71,7 +71,7 @@ func initConfig() error {
 	viper.SetConfigFile(selection)
 	viper.AutomaticEnv() // read in environment variables that match
 
-	if err := readRegularConfig(selection); err != nil {
+	if err := readRegularConfig(selection, validate); err != nil {
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {
 			return fmt.Errorf("configuration: %w", err)
@@ -81,7 +81,7 @@ func initConfig() error {
 	return nil
 }
 
-func readRegularConfig(path string) error {
+func readRegularConfig(path string, validate func(string, []byte) error) error {
 	ext := strings.TrimPrefix(filepath.Ext(path), ".")
 	if !slices.Contains(viper.SupportedExts, ext) {
 		return viper.UnsupportedConfigError(ext)
@@ -103,7 +103,10 @@ func readRegularConfig(path string) error {
 	if err != nil {
 		return err
 	}
-	return viper.ReadConfig(bytes.NewReader(data))
+	if err := viper.ReadConfig(bytes.NewReader(data)); err != nil {
+		return err
+	}
+	return validate(ext, data)
 }
 
 // defaultConfigPath preserves Viper's format order and returns the first discovery error.

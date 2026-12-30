@@ -1,0 +1,19 @@
+name: Prepare KVM and pinned guest fixtures
+description: Enable Linux x64 KVM and install the verified hypervisor and kernel
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        test -c /dev/kvm
+        echo "KERNEL==\"kvm\", OWNER:=\"$(id -u)\", MODE:=\"0600\"" | sudo tee /etc/udev/rules.d/99-ci-kvm.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --sysname-match=kvm --action=add
+        sudo udevadm settle
+        test -w /dev/kvm
+        curl -fL --retry 3 -o cloud-hypervisor https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static
+        echo 'ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59  cloud-hypervisor' | sha256sum --check
+        sudo install -m 0755 cloud-hypervisor /usr/local/bin/cloud-hypervisor
+        curl -fL --retry 3 -o vmlinux https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64
+        echo "$VM_KERNEL_SHA256  vmlinux" | sha256sum --check

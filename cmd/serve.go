@@ -35,20 +35,30 @@ import (
 	"github.com/ncode/ssh-sandbox/internal/microvm"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"golang.org/x/crypto/ssh"
 )
 
 func init() {
+	var access *accessConfig
+	var metrics bool
 	var listen string
 	var maxConnections int
 	var bootTimeout time.Duration
 	serve := &cobra.Command{
-		Use:     "serve",
-		Short:   "Start a Linux microVM per SSH connection",
-		Args:    cobra.NoArgs,
-		PreRunE: func(_ *cobra.Command, _ []string) error { return initConfig() },
+		Use:   "serve",
+		Short: "Start a Linux microVM per SSH connection",
+		Args:  cobra.NoArgs,
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			var err error
+			access, err = loadAccess()
+			return err
+		},
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if err := microvm.ValidateAdmission(maxConnections, bootTimeout); err != nil {
 				return err
+			}
+			if metrics && access == nil {
+				return errors.New("access metrics require brokered access")
 			}
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -97,9 +107,16 @@ func init() {
 			if image == "" {
 				return fmt.Errorf("set microvm.image to a linux/%s OCI image", runtime.GOARCH)
 			}
-			loginKey, err := microvm.ReadLoginKey(viper.GetString("microvm.ssh_public_key"))
+			var loginKey ssh.PublicKey
+			enrolled, err := configuredAccess(access, offline)
 			if err != nil {
-				return fmt.Errorf("microvm.ssh_public_key: %w", err)
+				return err
+			}
+			if enrolled == nil {
+				loginKey, err = microvm.ReadLoginKey(viper.GetString("microvm.ssh_public_key"))
+				if err != nil {
+					return fmt.Errorf("microvm.ssh_public_key: %w", err)
+				}
 			}
 			rootfs, err := microvm.PrepareOCI(ctx, image, offline)
 			if err != nil {
@@ -119,19 +136,29 @@ func init() {
 				account.Install = source.Install
 				account.SetupTimeout = source.Timeout
 			}
-			initrd, err := microvm.PrepareInitramfs(ctx, loginKey, account, payload.Data)
-			if err != nil {
-				return err
+			var initrd *os.File
+			if enrolled == nil {
+				initrd, err = microvm.PrepareInitramfs(ctx, loginKey, account, payload.Data)
+				if err != nil {
+					return err
+				}
+				defer initrd.Close()
 			}
-			defer initrd.Close()
 			server, err := microvm.NewServer(ctx, archive, kernel, initrd, payload, resources, maxConnections, bootTimeout)
 			if err != nil {
 				return err
+			}
+			if enrolled != nil {
+				enrolled.Metrics = metrics
+				if err := server.EnableAccess(ctx, enrolled, account, payload.Data); err != nil {
+					return err
+				}
 			}
 			return listenAndServe(ctx, listen, server)
 		},
 	}
 	serve.Flags().StringVar(&listen, "listen", "127.0.0.1:2222", "TCP address to listen on")
+	serve.Flags().BoolVar(&metrics, "access-metrics", false, "write aggregate broker metrics to standard error every 30 seconds")
 	serve.Flags().IntVar(&maxConnections, "max-connections", 2, "maximum number of concurrent microVMs")
 	serve.Flags().DurationVar(&bootTimeout, "boot-timeout", 30*time.Second, "time to wait for guest SSH")
 	rootCmd.AddCommand(serve)
