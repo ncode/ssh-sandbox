@@ -1,0 +1,61 @@
+name: Verify broker access
+
+on:
+  workflow_dispatch:
+    inputs:
+      recipient:
+        description: One-time public recipient certificate (base64 DER)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VM_IMAGE: docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63
+      VM_KERNEL_SHA256: 77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare the recipient and pinned provider bundle
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          umask 077
+          mkdir access
+          cd access
+          printf '%s' "$RECIPIENT" | base64 -d | openssl x509 -inform DER -out recipient.pem
+          curl -fsSLO --retry 3 https://github.com/spiffe/spire/releases/download/v1.17.0/spire-1.17.0-linux-amd64-musl.tar.gz
+          curl -fsSLO --retry 3 https://github.com/openfga/openfga/releases/download/v1.23.1/openfga_1.23.1_linux_amd64.tar.gz
+      - uses: ./.github/actions/prepare-kvm
+      - name: Verify the native package and seal its validated result
+        run: |
+          umask 077
+          export ACCESS_CANDIDATE="$GITHUB_SHA"
+          export ACCESS_ATTEMPT="$(openssl rand -hex 16)"
+          export ACCESS_BUNDLE="$RUNNER_TEMP/access"
+          export ACCESS_REPORT="$ACCESS_BUNDLE/linux.json"
+          make verify-access VM_KERNEL="$RUNNER_TEMP/vmlinux"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$ACCESS_REPORT" \
+            -out "$ACCESS_BUNDLE/linux.cms" "$ACCESS_BUNDLE/recipient.pem"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: access-linux
+          path: ${{ runner.temp }}/access/linux.cms
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove staged files
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/access" "$RUNNER_TEMP/vmlinux" "$RUNNER_TEMP/cloud-hypervisor"

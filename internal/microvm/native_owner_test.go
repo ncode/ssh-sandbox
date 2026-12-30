@@ -204,7 +204,7 @@ func (s *packagedService) stopObservedService() error {
 }
 
 func findChild(ctx context.Context, parent int, match func([]string) string) (int, string, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-axww", "-o", "pid=,ppid=,command=").Output()
+	out, err := fixtureCommand(ctx, "ps", "-axww", "-o", "pid=,ppid=,command=").Output()
 	if err != nil {
 		return 0, "", err
 	}

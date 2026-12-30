@@ -325,9 +325,9 @@ Monitor sample freshness. The shared writer skips missed intervals if standard e
 
 ### Broker acceptance and rollback
 
-Run `make test-access` on each target platform before enabling access. Keep the existing `test-vm` and release checks. The extra suite builds the packaged service plus a separate test-only guest. Missing fixtures, failed controls, incomplete runs and failed teardown block acceptance. Keep raw diagnostics private.
+Before enabling access, follow the [paired acceptance procedure](docs/access-acceptance.md). Run `make verify-access` on Linux KVM and Apple silicon with the same clean candidate and fresh attempt, then run `make check-access-reports` offline. Keep the existing `test-vm` and release checks. Missing fixtures, failed controls, incomplete runs and failed teardown block acceptance. Keep reports and diagnostics private.
 
-Use an isolated test machine with a private IPv4 interface. Supply `VM_KERNEL` and `VM_IMAGE` as for the VM suite. The following variables select disposable fixtures only. Never point them at production credentials or a shared store.
+For a manual diagnostic run, use `make test-access` on an isolated test machine with a private IPv4 interface. Supply `VM_KERNEL` and `VM_IMAGE` as for the VM suite. The following variables select disposable fixtures only. Never point them at production credentials or a shared store.
 
 | Variable | Fixture |
 | --- | --- |
@@ -336,6 +336,6 @@ Use an isolated test machine with a private IPv4 interface. Supply `VM_KERNEL` a
 | ACCESS_CA | Absolute PEM file for the fixture HTTPS issuer. The certificate must cover the loopback IP. |
 | ACCESS_TOKEN | Absolute private file with a disposable token authorized to create and delete test stores, install models, write tuples and check decisions. Keep administrative credentials out of real broker deployments. |
 
-The suite creates unique stores and deletes them during cleanup. After a hard interruption destroy the isolated providers and their temporary state. Discard throwaway keys. Check that the listener, upstream connections, workers and private disk state are gone. Use the [acceptance record](openspec/access-acceptance.md) to compare sanitized results.
+Only the fixture controller receives the administrative token. Both `check-access` and `serve` use a separate credential restricted to Checks on the current store and model. The suite deletes its own stores and leaves manual providers running. After a hard interruption destroy the isolated providers and their temporary state. Discard throwaway keys. Check that the listener, upstream connections, workers and private disk state are gone. Use the [acceptance record](openspec/access-acceptance.md) to compare sanitized results.
 
 For rollout, pin both listener fingerprints independently and prewarm the relay image. Canary one principal and one dedicated upstream. Verify a positive request and an independent denied principal before adding grants. During an incident stop the broker, restrict upstream ingress, invalidate policy credentials and remove compromised registrations. Verify termination before reopening the original relay with its cached image, offline mode, original public key configuration and pinned relay host key. Keep the broker disabled until fresh provider checks and the matrix pass.

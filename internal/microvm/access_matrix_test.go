@@ -12,11 +12,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"golang.org/x/crypto/ssh"
 )
@@ -38,6 +39,8 @@ func fixtureBytes(t *testing.T, path string) []byte {
 
 type fixtureStore struct {
 	*OpenFGA
+	origin string
+	link   *checkLink
 	config map[string]string
 }
 
@@ -46,7 +49,7 @@ func (s fixtureStore) call(t *testing.T, method, path string, body any) map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(method, s.config["endpoint"]+"/stores"+path, bytes.NewReader(data))
+	req, err := http.NewRequest(method, s.origin+"/stores"+path, bytes.NewReader(data))
 	if err != nil {
 		t.Fatal("fixture request")
 	}
@@ -54,12 +57,10 @@ func (s fixtureStore) call(t *testing.T, method, path string, body any) map[stri
 	req.Header.Set("Content-Type", "application/json")
 	r, err := s.client.Do(req)
 	if err != nil {
-		t.Attr("access", "policy fixture unavailable")
 		t.Fatal("fixture provider unavailable")
 	}
 	defer r.Body.Close()
 	if r.StatusCode/100 != 2 {
-		t.Attr("access", fmt.Sprintf("policy fixture returned HTTP %d", r.StatusCode))
 		t.Fatal("fixture HTTP status", r.StatusCode)
 	}
 	result := map[string]string{}
@@ -75,20 +76,17 @@ func newFixtureStore(t *testing.T) fixtureStore {
 	endpoint := os.Getenv("ACCESS_FGA")
 	ca, token := os.Getenv("ACCESS_CA"), os.Getenv("ACCESS_TOKEN")
 	if !strings.HasPrefix(endpoint, "https://127.0.0.1:") {
-		t.Attr("access", "policy fixture must use loopback HTTPS")
 		t.Fatal("dedicated local policy fixture required")
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(fixtureBytes(t, ca)) {
-		t.Attr("access", "invalid policy fixture trust file")
 		t.Fatal("fixture CA")
 	}
 	f, err := NewOpenFGA(endpoint, testID, testID, token, roots)
 	if err != nil {
-		t.Attr("access", "invalid policy fixture origin or token file")
 		t.Fatal(err)
 	}
-	s := fixtureStore{f, map[string]string{"endpoint": endpoint, "token_file": token, "ca_file": ca}}
+	s := fixtureStore{OpenFGA: f, origin: endpoint}
 	id := s.call(t, "POST", "", map[string]string{"name": "test-" + rand.Text()})["id"]
 	if !ulid.MatchString(id) {
 		t.Fatal("fixture store ID")
@@ -100,13 +98,12 @@ func newFixtureStore(t *testing.T) fixtureStore {
 	}
 	s.url = endpoint + "/stores/" + id + "/check"
 	s.model = model
-	s.config["store_id"] = id
-	s.config["model_id"] = model
-	s.membership(t, true)
+	s.link, s.config = startCheckLink(t, f, id)
+	s.seed(t)
 	return s
 }
 
-func (s fixtureStore) membership(t *testing.T, allow bool) {
+func (s fixtureStore) seed(t *testing.T) {
 	var rows struct {
 		Writes struct {
 			Keys []map[string]string `json:"tuple_keys"`
@@ -119,16 +116,84 @@ func (s fixtureStore) membership(t *testing.T, allow bool) {
 	// Keep both shells and the ordinary TLS route independent of team membership.
 	keys[1]["user"] = "user:reader"
 	keys = append(keys, map[string]string{"user": "user:reader", "relation": "can_connect", "object": "service:build/plain"})
-	action := "writes"
-	if !allow {
-		keys = keys[:1]
-		action = "deletes"
-	}
+	keys = append(keys, map[string]string{"user": "user:other", "relation": "can_connect", "object": "service:elsewhere/app"})
+	s.change(t, "writes", keys...)
+	s.visible(t, "reader", "build", "app", true)
+	s.visible(t, "other", "elsewhere", "app", true)
+	s.visible(t, "other", "build", "app", false)
+}
+
+func (s fixtureStore) change(t *testing.T, action string, keys ...map[string]string) time.Time {
+	start := time.Now()
 	s.call(t, "POST", "/"+s.config["store_id"]+"/write", map[string]any{"authorization_model_id": s.model, action: map[string]any{"tuple_keys": keys}})
-	ok, err := s.check(t.Context(), decision{Principal: "reader", Sandbox: "build", Service: "app", checks: newChecks()})
-	if err != nil || ok != allow {
-		t.Fatal("membership not visible")
+	return start
+}
+
+func (s fixtureStore) removeMembership(t *testing.T) time.Time {
+	return s.change(t, "deletes", map[string]string{"user": "user:reader", "relation": "member", "object": "team:build"})
+}
+
+func (s fixtureStore) visible(t *testing.T, principal, sandbox, service string, want bool) time.Time {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	d := decision{Principal: principal, Sandbox: sandbox, Service: service, checks: newChecks()}
+	for {
+		ok, err := s.check(ctx, d)
+		now := time.Now()
+		if err != nil || ctx.Err() != nil {
+			t.Fatal("independent Check unavailable")
+		}
+		if ok == want {
+			return now
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func TestAccessPrerequisites(t *testing.T) {
+	if os.Getenv("SSHVM_ACCESS_TEST") != "1" {
+		t.Skip("requires verify-access")
+	}
+	serviceTestIP(t)
+	if runtime.GOOS == "linux" {
+		if err := CheckBackend(); err != nil {
+			t.Fatal("KVM unavailable")
+		}
+	}
+	kernel, err := OpenKernel(os.Getenv("SSHVM_TEST_KERNEL"))
+	if err != nil {
+		t.Fatal("incompatible kernel")
+	}
+	kernel.Close()
+	ref, err := name.ParseReference(os.Getenv("SSHVM_TEST_IMAGE"))
+	if err != nil {
+		t.Fatal("invalid image")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	if _, err := resolveOCIImage(ctx, ref); err != nil {
+		t.Fatal("image unavailable or incompatible")
+	}
+}
+
+func checkProviders(t *testing.T, socket string) {
+	client := &Workload{Socket: socket, Client: spiffeid.RequireFromString("spiffe://example.org/client")}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done, err := client.watch(ctx)
+	if err != nil {
+		t.Fatal("client identity unavailable")
+	}
+	cancel()
+	<-done
+	s := newFixtureStore(t)
+	direct := map[string]string{"user": "user:reader", "relation": "can_connect", "object": "service:build/app"}
+	s.change(t, "writes", direct)
+	s.removeMembership(t)
+	s.visible(t, "reader", "build", "app", true)
+	s.change(t, "deletes", direct)
+	s.visible(t, "reader", "build", "app", false)
 }
 
 type measuredService struct {
@@ -250,17 +315,34 @@ func (m *measuredService) command() string {
 	return fmt.Sprintf("wget -q -T 60 -O - http://127.0.0.1:%d/%s", m.route["guest_port"], m.marker)
 }
 
-func (m *measuredService) probe(t *testing.T, client *ssh.Client, allow bool) {
+func (m *measuredService) probe(t *testing.T, client *ssh.Client, allow bool) int {
 	t.Helper()
 	n, h, b := m.accepts.Load(), m.handshakes.Load(), m.hits.Load()
-	out, err := realGuestCommand(client, m.command())
+	out, err := realGuestOutput(client, m.command())
 	if allow {
-		if err != nil || out != m.marker || m.accepts.Load() != n+1 || m.handshakes.Load() != h+1 || m.hits.Load() != b+1 {
+		if err != nil || string(out) != m.marker || m.accepts.Load() != n+1 || m.handshakes.Load() != h+1 || m.hits.Load() != b+1 {
 			t.Fatal("positive control failed", m.route["id"])
 		}
-	} else if err == nil || strings.Contains(out, m.marker) || m.accepts.Load() != n {
+	} else if err == nil || bytes.Contains(out, []byte(m.marker)) || m.accepts.Load() != n {
 		t.Fatal("denied control failed", err == nil, len(out), m.accepts.Load()-n)
 	}
+	return len(out)
+}
+
+type transportObservation struct {
+	Bytes  int   `json:"bytes"`
+	Denied int64 `json:"denied_accepts"`
+}
+
+func (m *measuredService) controls(t *testing.T, reader, denied *ssh.Client) transportObservation {
+	observed := m.probe(t, reader, true)
+	before := m.accepts.Load()
+	m.probe(t, denied, false)
+	delta := m.accepts.Load() - before
+	if m.probe(t, reader, true) != observed || delta != 0 {
+		t.Fatal("inconsistent transport controls")
+	}
+	return transportObservation{observed, delta}
 }
 
 func awaitAccess(t *testing.T, limit time.Duration, ok func() bool) {
@@ -287,16 +369,18 @@ func TestAccessMatrix(t *testing.T) {
 	if os.Getenv("SSHVM_ACCESS_TEST") != "1" {
 		t.Skip("requires test-access")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	binary, kernel, image := os.Getenv("SSHVM_TEST_BINARY"), os.Getenv("SSHVM_TEST_KERNEL"), os.Getenv("SSHVM_TEST_IMAGE")
 	socket := os.Getenv("ACCESS_SOCKET")
 	app := &Workload{Socket: socket, Client: spiffeid.RequireFromString("spiffe://example.org/app")}
 	if err := app.start(ctx); err != nil {
-		t.Attr("access", "workload fixture unavailable")
 		t.Fatal("test agent unavailable")
 	}
 	serviceTestIP(t)
+	if !t.Run("providers", func(t *testing.T) { checkProviders(t, socket) }) {
+		t.FailNow()
+	}
 	fixture := realGuestImage(t, ctx, image, t.TempDir())
 	home := t.TempDir()
 	var pinned ssh.HostKeyCallback
@@ -359,18 +443,17 @@ func TestAccessMatrix(t *testing.T) {
 				other, path := secondPrincipal(t)
 				access := map[string]any{"sandbox": "build", "principals": []map[string]string{{"id": "other", "public_key": path}}, "spiffe": map[string]string{"socket": socket, "client_id": "spiffe://example.org/client"}, "services": []any{plain.route, secure.route}}
 				var store fixtureStore
-				var offline atomic.Bool
 				if policy == "remote" {
 					store = newFixtureStore(t)
-					config := maps.Clone(store.config)
-					if disk == 0 {
-						config["endpoint"] = policyLink(t, config["endpoint"], &offline)
-					}
-					access["policy"] = map[string]any{"openfga": config}
+					access["policy"] = map[string]any{"openfga": store.config}
 				} else {
 					access["policy"] = map[string]any{"static": map[string]any{"login": []string{"reader", "other"}, "connect": map[string][]string{"plain": {"reader"}, "app": {"reader"}}}}
 				}
-				svc, err := launchService(t, ctx, binary, kernel, fixture, home, disk, 768, 2, map[string]any{"access": access})
+				var configPath string
+				svc, err := launchPrepared(t, ctx, binary, kernel, fixture, t.TempDir(), disk, 768, 2, func(cmd *exec.Cmd, config, identity string) {
+					configPath = config
+					store.prepare(t, cmd, config, identity, plain, secure, disk == 0)
+				}, map[string]any{"access": access})
 				if err != nil {
 					t.Fatal("broker startup failed")
 				}
@@ -390,30 +473,19 @@ func TestAccessMatrix(t *testing.T) {
 				svc.sshConfig.Auth = []ssh.AuthMethod{ssh.PublicKeys(other)}
 				denied := svc.connect(t)
 				svc.sshConfig.Auth = original
-				for _, m := range []*measuredService{plain, secure} {
-					m.probe(t, reader, true)
-					m.probe(t, denied, false)
-					m.probe(t, reader, true)
+				row := accessRow{Version: 1, Policy: policy, Root: "ext4", Checks: []string{"preflight", "audit", "teardown"}}
+				row.TLS = plain.controls(t, reader, denied)
+				row.MTLS = secure.controls(t, reader, denied)
+				if disk == 0 {
+					row.Root = "ram"
+					observeRenewal(t, svc, plain, reader)
+					row.Checks = append(row.Checks, "metrics")
+				} else {
+					row.Checks = append(row.Checks, "metrics-off")
 				}
 				if policy == "remote" {
-					active := secure.live(t, reader, false)
-					awaitAccess(t, 4*time.Second, func() bool { return secure.last.Load() != nil })
-					store.membership(t, false)
-					start := time.Now()
-					secure.probe(t, reader, false)
-					deadline := start.Add(30 * time.Second)
-					awaitAccess(t, time.Until(deadline), func() bool { return secure.active.Load() == 0 })
-					stopped := make(chan struct{})
-					go func() { active.Wait(); close(stopped) }()
-					select {
-					case <-stopped:
-					case <-time.After(time.Until(deadline)):
-						t.Fatal("client still receiving after denial")
-					}
-					if time.Now().After(deadline) {
-						t.Fatal("late closure")
-					}
-					t.Attr("access", fmt.Sprintf("stream closed after visible denial %s last client write %s", time.Since(start), secure.last.Load().Sub(start)))
+					row.Revocation = store.revoke(t, svc, configPath, secure, reader)
+					row.Checks = append(row.Checks, "separation", "grants")
 					plain.probe(t, reader, true)
 					if out, err := realGuestCommand(denied, "echo alive"); err != nil || out != "alive" {
 						t.Fatal("other shell lost")
@@ -426,32 +498,31 @@ func TestAccessMatrix(t *testing.T) {
 						out, err := realGuestCommand(reader, secure.command())
 						return err == nil && out == secure.marker && !old.Equal(secure.leaf.Load())
 					})
-					t.Attr("access", "observed fresh agent-issued client leaf")
-				}
-				logs := fixtureBytes(t, svc.logPath)
-				if !bytes.Contains(logs, []byte(`"Action":"stream"`)) || bytes.Contains(logs, bytes.TrimSpace(fixtureBytes(t, os.Getenv("ACCESS_TOKEN")))) || bytes.Contains(logs, []byte(secure.marker)) || bytes.Contains(logs, []byte(socket)) {
-					t.Fatal("audit boundary")
+					row.Checks = append(row.Checks, "rotation")
 				}
 				if policy == "remote" && disk == 0 {
-					offline.Store(true)
+					store.link.offline.Store(true)
+					if ok, err := store.check(t.Context(), decision{Sandbox: "build", Principal: "reader"}); !ok || err != nil {
+						t.Fatal("controller read unavailable during outage")
+					}
 					plain.probe(t, reader, false)
 					failed := make(chan struct{})
 					go func() { reader.Wait(); denied.Wait(); close(failed) }()
 					select {
 					case <-failed:
+						row.Checks = append(row.Checks, "outage")
 					case <-time.After(30 * time.Second):
 						t.Fatal("outage kept login alive")
 					}
 				}
 				if policy == "remote" && disk == 512 {
-					store.call(t, "POST", "/"+store.config["store_id"]+"/write", map[string]any{"authorization_model_id": store.model, "deletes": map[string]any{"tuple_keys": []map[string]string{{"user": "user:reader", "relation": "can_login", "object": "sandbox:build"}}}})
-					if ok, err := store.check(t.Context(), decision{Sandbox: "build", Principal: "reader"}); ok || err != nil {
-						t.Fatal("login removal not visible")
-					}
+					store.change(t, "deletes", map[string]string{"user": "user:reader", "relation": "can_login", "object": "sandbox:build"})
+					store.visible(t, "reader", "build", "", false)
 					lost := make(chan struct{})
 					go func() { reader.Wait(); close(lost) }()
 					select {
 					case <-lost:
+						row.Checks = append(row.Checks, "login-loss")
 					case <-time.After(30 * time.Second):
 						t.Fatal("login survived denial")
 					}
@@ -459,8 +530,9 @@ func TestAccessMatrix(t *testing.T) {
 						t.Fatal("sibling lost")
 					}
 				}
-				t.Attr("access", fmt.Sprintf("%s %s %d %s TLS and mTLS response bytes %d denied dials 0",
-					runtime.GOOS, runtime.GOARCH, disk, policy, len(plain.marker)+len(secure.marker)))
+				reader.Close()
+				denied.Close()
+				store.finishRow(t, svc, row, plain, secure)
 			})
 		}
 	}
@@ -475,38 +547,4 @@ func TestAccessMatrix(t *testing.T) {
 		svc.sshConfig.HostKeyCallback = pinned
 		svc.connect(t)
 	})
-}
-
-// Keep TLS end-to-end and interrupt only the broker's test path, leaving cleanup reachable.
-func policyLink(t *testing.T, endpoint string, offline *atomic.Bool) string {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal("policy link")
-	}
-	t.Cleanup(func() { listener.Close() })
-	go func() {
-		for {
-			c, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			if offline.Load() {
-				c.Close()
-				continue
-			}
-			go func() {
-				defer c.Close()
-				target, err := net.DialTimeout("tcp", strings.TrimPrefix(endpoint, "https://"), time.Second)
-				if err != nil {
-					return
-				}
-				defer target.Close()
-				c.SetDeadline(time.Now().Add(4 * time.Second))
-				target.SetDeadline(time.Now().Add(4 * time.Second))
-				go io.Copy(target, c)
-				io.Copy(c, target)
-			}()
-		}
-	}()
-	return "https://" + listener.Addr().String()
 }
