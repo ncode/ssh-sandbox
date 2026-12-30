@@ -16,7 +16,8 @@ import (
 
 func observePID(pid int) (processID, error) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	// Linux can reap the process between opening stat and reading it.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
 		return processID{}, nil
 	}
 	if err != nil {
