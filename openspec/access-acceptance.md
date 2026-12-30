@@ -21,6 +21,12 @@ Separate manual runs on both platforms left their providers running and removed 
 
 The broker matrix covers a different set of cases from `make release-check`. The ordinary Linux release and cgroup checks passed without providers. Two ordinary Mac runs encountered an intermittent file lookup failure during guest startup, once in the archive lifetime case and once in kernel generation. The preceding package reproduced this failure. A passing broker report alone does not establish release readiness.
 
+## macOS startup follow-up
+
+The macOS worker retries a constructor once if a metadata lookup reports a bad descriptor for an inherited boot file that remains open. The signed package passed 90 consecutive trials with two simultaneous guest starts per trial. A separate instrumented build passed another 90 trials and observed four successful retries across the kernel, initial RAM disk and root archive. Both ordinary release checks passed after the change, including the Mac archive lifetime and kernel generation cases. These repetitions demonstrate recovery on the test host. The cause of the underlying operating system error remains unknown.
+
+With one guest slot, a test build exercised a second lookup failure, cancellation during retry and expiration of the original boot timeout. Each case released the worker and its private state. A replacement guest then ran a command. The broker matrix also passed on both backends with the updated worker, and the offline verifier accepted the pair.
+
 ## Historical manual run
 
 This run predates [paired candidate verification](../docs/access-acceptance.md) and cannot supply either native report.
